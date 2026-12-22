@@ -26,19 +26,23 @@ func BenchmarkTypicalEvent(b *testing.B) {
 	}
 }
 
-// BenchmarkLog measures Log on a logger that already holds metrics,
+// BenchmarkAddAndLog adds metrics to a reused logger and logs them,
 // including sizes that are split across several lines.
-func BenchmarkLog(b *testing.B) {
+func BenchmarkAddAndLog(b *testing.B) {
 	for _, n := range []int{1, 10, 100, 250} {
 		b.Run(fmt.Sprintf("metrics=%d", n), func(b *testing.B) {
 			logger := emf.New(emf.WithWriter(io.Discard), emf.WithoutDimensions()).
 				Dimension("Service", "api")
-			for i := range n {
-				logger.Metric(fmt.Sprintf("m%d", i), i)
+			names := make([]string, n)
+			for i := range names {
+				names[i] = fmt.Sprintf("m%d", i)
 			}
 
 			b.ReportAllocs()
 			for b.Loop() {
+				for i, name := range names {
+					logger.Metric(name, i)
+				}
 				logger.Log()
 			}
 		})
@@ -81,26 +85,24 @@ func BenchmarkPutValues(b *testing.B) {
 	}
 }
 
-// BenchmarkLogParallel measures many goroutines logging through one shared
-// logger, which contends on its lock.
-func BenchmarkLogParallel(b *testing.B) {
+// BenchmarkAddAndLogParallel measures many goroutines logging through one
+// shared logger, which contends on its lock.
+func BenchmarkAddAndLogParallel(b *testing.B) {
 	logger := emf.New(emf.WithWriter(io.Discard), emf.WithoutDimensions()).
-		Dimension("Service", "api").
-		Metric("Requests", 1).
-		MetricFloatAs("Latency", 12.5, emf.Milliseconds)
+		Dimension("Service", "api")
 
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			logger.Log()
+			logger.Metric("Requests", 1).MetricFloatAs("Latency", 12.5, emf.Milliseconds).Log()
 		}
 	})
 }
 
-// BenchmarkLogContexts measures Log with many contexts, each with a metric
+// BenchmarkAddAndLogContexts makes and logs many contexts, each with a metric
 // and ten dimensions. Contexts that agree on their dimension values share
 // lines. Contexts that disagree are each written on a separate line.
-func BenchmarkLogContexts(b *testing.B) {
+func BenchmarkAddAndLogContexts(b *testing.B) {
 	for _, agree := range []bool{true, false} {
 		for _, n := range []int{10, 100} {
 			mode := "agree"
@@ -109,20 +111,24 @@ func BenchmarkLogContexts(b *testing.B) {
 			}
 			b.Run(fmt.Sprintf("%s/contexts=%d", mode, n), func(b *testing.B) {
 				logger := emf.New(emf.WithWriter(io.Discard), emf.WithoutDimensions())
+				names, workers := make([]string, n), make([]string, n)
 				for i := range n {
-					worker := "all"
+					names[i], workers[i] = fmt.Sprintf("m%d", i), "all"
 					if !agree {
-						worker = fmt.Sprintf("w%d", i)
+						workers[i] = fmt.Sprintf("w%d", i)
 					}
-					ctx := logger.NewContext().Dimension("Worker", worker)
-					for k := range 9 {
-						ctx.Dimension(fmt.Sprintf("d%d", k), "v")
-					}
-					ctx.Metric(fmt.Sprintf("m%d", i), i)
 				}
+				dims := []string{"d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "d8"}
 
 				b.ReportAllocs()
 				for b.Loop() {
+					for i, name := range names {
+						ctx := logger.NewContext().Dimension("Worker", workers[i])
+						for _, d := range dims {
+							ctx.Dimension(d, "v")
+						}
+						ctx.Metric(name, i)
+					}
 					logger.Log()
 				}
 			})
@@ -166,20 +172,24 @@ func BenchmarkLambdaEvent(b *testing.B) {
 	}
 }
 
-// BenchmarkLambdaContexts measures Log in Lambda with several contexts,
+// BenchmarkAddAndLogLambdaContexts makes and logs several contexts in Lambda,
 // each with its own dimension set, so the default dimensions are combined
 // with the sets of each context.
-func BenchmarkLambdaContexts(b *testing.B) {
+func BenchmarkAddAndLogLambdaContexts(b *testing.B) {
 	b.Setenv("AWS_LAMBDA_FUNCTION_NAME", "checkout-fn")
 	for _, mode := range lambdaModes {
 		b.Run(mode.name, func(b *testing.B) {
 			logger := emf.New(append([]emf.LoggerOption{emf.WithWriter(io.Discard)}, mode.opts...)...)
-			for i := range 10 {
-				logger.NewContext().Dimension("Worker", "all").Metric(fmt.Sprintf("m%d", i), i)
+			names := make([]string, 10)
+			for i := range names {
+				names[i] = fmt.Sprintf("m%d", i)
 			}
 
 			b.ReportAllocs()
 			for b.Loop() {
+				for i, name := range names {
+					logger.NewContext().Dimension("Worker", "all").Metric(name, i)
+				}
 				logger.Log()
 			}
 		})

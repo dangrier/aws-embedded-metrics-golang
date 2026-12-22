@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +32,10 @@ func TestConcurrentUse(t *testing.T) {
 	var out syncBuffer
 	var errMu sync.Mutex
 	errCount := 0
-	logger := emf.New(emf.WithWriter(&out), emf.WithoutDimensions(), emf.WithErrorHandler(func(error) {
+	logger := emf.New(emf.WithWriter(&out), emf.WithoutDimensions(), emf.WithErrorHandler(func(err error) {
+		if strings.Contains(err.Error(), "removed by Log") {
+			return // another goroutine's Log removed the context
+		}
 		errMu.Lock()
 		errCount++
 		errMu.Unlock()

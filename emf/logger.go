@@ -20,9 +20,9 @@ import (
 type Logger struct {
 	out       io.Writer
 	agent     bool  // set by WithAgentWriter, until New sets out
-	timestamp int64 // milliseconds since the Unix epoch
+	timestamp int64 // milliseconds since the Unix epoch, if timestampSet
 	// timestampSet is true once the timestamp is set with WithTimestamp or
-	// SetTimestamp. Then Flush writes it too, instead of the current time.
+	// SetTimestamp. Then Log writes it, instead of the current time.
 	timestampSet      bool
 	resetOnFlush      bool // set by WithResetDimensionsOnFlush
 	defaultContext    Context
@@ -56,16 +56,16 @@ type Context struct {
 	// as each set is added, so Log doesn't build them again.
 	written  []DimensionSet
 	registry *registry
-	removed  bool // set by the Flush that removed the context from its logger
+	removed  bool // set by the Log that removed the context from its logger
 }
 
-// do runs fn while holding the registry lock, unless a Flush removed c from
+// do runs fn while holding the registry lock, unless a Log removed c from
 // its logger. Then fn doesn't run, and the use is reported, since c's values
 // would never be written.
 func (c *Context) do(fn func()) {
 	c.registry.do(func() {
 		if c.removed {
-			c.registry.invalid("skipped: the context was removed by Flush, so make a new one with NewContext")
+			c.registry.invalid("skipped: the context was removed by Log or Flush, so make a new one with NewContext")
 			return
 		}
 		fn()
@@ -143,8 +143,8 @@ func WithWriter(w io.Writer) LoggerOption {
 	}
 }
 
-// WithTimestamp customizes the timestamp used by a logger. Log and Flush
-// both write it, and it is kept across flushes, as with SetTimestamp.
+// WithTimestamp customizes the timestamp used by a logger. Every Log writes
+// it, as with SetTimestamp.
 // CloudWatch only publishes metrics with a timestamp from 14 days in the past
 // to 2 hours in the future, checked when a line is written.
 func WithTimestamp(t time.Time) LoggerOption {
@@ -154,15 +154,14 @@ func WithTimestamp(t time.Time) LoggerOption {
 	}
 }
 
-// WithResetDimensionsOnFlush makes each Flush remove the dimensions you
+// WithResetDimensionsOnFlush makes each Log or Flush remove the dimensions you
 // added to the default context, as ResetDimensions does, so the next unit of
 // work starts without them. Dimensions set with SetDimensions are removed
 // too. The default context keeps its namespace, and its choice about the
 // Lambda default dimensions: if it dropped them with ResetDimensions(false)
 // or SetDimensions(false, ...), it doesn't get them back. Without this
-// option, Flush keeps the default context's dimensions. Either way, Flush
-// removes the contexts made with NewContext, and with them their dimensions.
-// Log never removes dimensions.
+// option, Log keeps the default context's dimensions. Either way, Log removes
+// the contexts made with NewContext, and with them their dimensions.
 func WithResetDimensionsOnFlush() LoggerOption {
 	return func(l *Logger) {
 		l.resetOnFlush = true
@@ -224,16 +223,12 @@ func WithErrorHandler(fn func(error)) LoggerOption {
 // - Prints to os.Stdout in Lambda, and otherwise to the CloudWatch agent.
 // - Context based on Lambda environment variables, or on EC2 or ECS metadata.
 // - Settings from the AWS_EMF_* environment variables.
-// - Timestamp set to the time when New was called, for Log. Flush writes
-// the time it is called instead.
+// - Timestamp set to the time when Log is called.
 // Specify LoggerOptions to customize the logger. The Lambda environment
 // variables, and the AWS_EMF_* ones, are read once, by New, and contexts made later with NewContext
 // use the same values.
 func New(opts ...LoggerOption) *Logger {
-	l := Logger{
-		timestamp: time.Now().UnixMilli(),
-		namespace: defaultNamespace,
-	}
+	l := Logger{namespace: defaultNamespace}
 
 	for _, opt := range opts {
 		opt(&l)
@@ -425,7 +420,7 @@ func (l *Logger) storeProperty(key string, value any) {
 
 // readTraceID sets the traceId property from the X-Ray trace header Lambda
 // sets for each invocation, or removes it if the trace isn't sampled. New
-// and Flush call it. Flush holds the registry lock.
+// and Log call it. Log holds the registry lock.
 func (l *Logger) readTraceID() {
 	// only collect traces which have been sampled
 	amznTraceID := os.Getenv("_X_AMZN_TRACE_ID")
@@ -538,7 +533,12 @@ func (l *Logger) MetricsFloatAs(m map[string]float64, unit MetricUnit) *Logger {
 	return l
 }
 
-// Log prints all Contexts and metric values to chosen output in Embedded Metric Format.
+// Log writes the metrics of every context to the CloudWatch agent, stdout or
+// another writer, in the Embedded Metric Format, then clears them, so the
+// logger can be reused for the next unit of work, such as the next Lambda
+// invocation. A value is only written once, and a metric name can be used
+// again with any unit, or as a dimension or property, without being reported.
+//
 // Contexts share a line unless they disagree on a dimension value (the same
 // key with different values), in which case they are written on separate
 // lines so each context's metrics keep their own value. The spec allows at
@@ -548,62 +548,37 @@ func (l *Logger) MetricsFloatAs(m map[string]float64, unit MetricUnit) *Logger {
 // CloudWatch's 1 MB limit, is reported to the error handler, but the lines
 // are still written.
 //
-// Log doesn't clear anything. It writes every value added since New (or
-// since the last Flush), so calling it again writes the earlier values again,
-// and the timestamp stays at the time New was called (or the one set by
-// WithTimestamp or SetTimestamp). To reuse a logger, such as one shared by
-// every invocation of a Lambda function, call Flush instead. Otherwise,
-// create a new Logger for each unit of work.
-func (l *Logger) Log() {
-	// Take a snapshot under the lock, then encode outside it so concurrent
-	// Log calls don't wait on each other. Writing has its own lock, so lines
-	// are never mixed together.
-	l.awaitDetection()
-	var events []map[string]any
-	l.registry.do(func() {
-		l.applyDetection()
-		events = l.snapshot(l.timestamp)
-	})
-	l.write(events)
-}
-
-// Flush writes the lines Log would, then clears every metric value and
-// every property set with Property or PropertyValue, and removes every
-// context made with NewContext, so the logger can be reused for the next
-// unit of work, such as the next Lambda invocation. A value written by one
-// Flush isn't written by a later one, and a metric name can be used again
-// with any unit, or as a dimension or property, without being reported.
-// Log doesn't clear anything, so on a reused logger, call only Flush: a Log
-// before a Flush writes the same values again.
+// Log clears every metric value and every property set with Property or
+// PropertyValue, and removes every context made with NewContext. A removed
+// context's dimensions aren't written again, and its keys are free for other
+// uses. A Context kept after a Log removed it does nothing, and each use is
+// reported to the error handler, so make a new one with NewContext for each
+// unit of work.
 //
-// A removed context's dimensions aren't written again, and its keys are free
-// for other uses. A Context kept after a Flush removed it does nothing, and
-// each use is reported to the error handler, so make a new one with
-// NewContext for each unit of work.
-//
-// For the default context, Flush keeps:
+// For the default context, Log keeps:
 //   - the namespace
 //   - the dimensions, unless the logger was made with
 //     WithResetDimensionsOnFlush
-//   - its choice about the Lambda default dimensions
-//   - the Lambda properties New added, which are written on every line.
-//     Lambda sets the trace header for each invocation, so traceId is read
-//     again by each Flush, and is written only if the trace is sampled
+//   - its choice about the default dimensions
+//   - the default properties of Lambda, EC2 or ECS, which are written on every
+//     line. Lambda sets the trace header for each invocation, so traceId is
+//     read again by each Log, and is written only if the trace is sampled
 //   - the timestamp, if it was set with WithTimestamp or SetTimestamp
 //
-// Without a timestamp set that way, each Flush writes the time it is called,
-// not the time of New, so a logger kept for a long time doesn't write an old
-// timestamp. Log still writes the time of New. SetTimestamp with the zero
-// time.Time isn't special: it sets that time, and doesn't go back to the
-// time of each Flush.
+// Without a timestamp set that way, each Log writes the time it is called.
+// SetTimestamp with the zero time.Time isn't special: it sets that time, and
+// doesn't go back to the time of each Log.
 //
-// With no metrics, Flush writes nothing, as Log does, but still clears the
-// properties, and the dimensions with WithResetDimensionsOnFlush. Values and
-// properties added while Flush runs, from other goroutines, are either
-// written by it or kept for the next one, never both.
-func (l *Logger) Flush() {
+// With no metrics, Log writes nothing, but still clears the properties, and
+// the dimensions with WithResetDimensionsOnFlush. Values and properties added
+// while Log runs, from other goroutines, are either written by it or kept for
+// the next one, never both.
+func (l *Logger) Log() {
 	now := time.Now()
 	l.awaitDetection()
+	// Take a snapshot under the lock, then encode outside it so concurrent
+	// Log calls don't wait on each other. Writing has its own lock, so lines
+	// are never mixed together.
 	var events []map[string]any
 	l.registry.do(func() {
 		l.applyDetection()
@@ -618,9 +593,13 @@ func (l *Logger) Flush() {
 	l.write(events)
 }
 
-// SetTimestamp sets the timestamp Log and Flush write, replacing the one
-// from New or WithTimestamp. It is kept across flushes, until it is set
-// again. CloudWatch only publishes metrics with a timestamp from 14 days in
+// Flush does the same as Log. It has the name the official AWS libraries use.
+func (l *Logger) Flush() {
+	l.Log()
+}
+
+// SetTimestamp sets the timestamp Log writes, instead of the time it is
+// called. Every later Log writes it, until it is set again. CloudWatch only publishes metrics with a timestamp from 14 days in
 // the past to 2 hours in the future. That is checked when a line is written,
 // not when the timestamp is set, and a timestamp outside it is reported to
 // the error handler, but the lines are still written.
@@ -632,7 +611,7 @@ func (l *Logger) SetTimestamp(t time.Time) *Logger {
 	return l
 }
 
-// clear removes what Flush clears. It must be called while holding the
+// clear removes what Log clears. It must be called while holding the
 // registry lock. A snapshot copies the values and properties it needs, and
 // metric slices are replaced, not truncated, so a snapshot taken before
 // stays valid.
@@ -942,9 +921,9 @@ func (l *Logger) eventValues(directives []MetricDirective, g contextGroup, dims 
 // namespace, dimension sets and dimension values, and shares the logger's
 // properties. Contexts are written on the same line, unless they set the
 // same dimension key to different values. Then they are written on separate
-// lines, so each context's metrics keep their own value. Flush removes the
+// lines, so each context's metrics keep their own value. Log removes the
 // context from the logger, after writing its metrics, so on a reused logger,
-// make the contexts for each unit of work after the last Flush.
+// make the contexts for each unit of work after the last Log.
 func (l *Logger) NewContext() *Context {
 	var c Context
 	l.registry.do(func() {
@@ -1074,7 +1053,7 @@ func (c *Context) resetDimensions(useDefault bool) {
 // resetOwnDimensions removes the dimension sets and values added to c, and
 // keeps c's choice about the default dimensions: a context that dropped them
 // with ResetDimensions(false) or SetDimensions(false, ...) doesn't get them
-// back. With WithResetDimensionsOnFlush, Flush calls it on the default
+// back. With WithResetDimensionsOnFlush, Log calls it on the default
 // context while holding the registry lock, so the next unit of work starts
 // without the last one's dimensions.
 func (c *Context) resetOwnDimensions() {

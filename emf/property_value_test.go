@@ -249,7 +249,7 @@ func TestPropertyValueBadKeyAndValue(t *testing.T) {
 }
 
 // sameKeyMarshaler sets and logs the key it is the value of, while it is
-// being encoded.
+// being encoded. Its Log clears the logger.
 type sameKeyMarshaler struct{ logger *emf.Logger }
 
 func (m sameKeyMarshaler) MarshalJSON() ([]byte, error) {
@@ -263,7 +263,7 @@ func (m sameKeyMarshaler) MarshalJSON() ([]byte, error) {
 func TestPropertyValueMarshalerSetsSameKey(t *testing.T) {
 	var buf bytes.Buffer
 	logger := emf.New(emf.WithWriter(&buf), emf.WithoutDimensions()).Metric("m", 1)
-	logger.PropertyValue("p", sameKeyMarshaler{logger}).Log()
+	logger.PropertyValue("p", sameKeyMarshaler{logger}).Metric("m", 1).Log()
 
 	lines := slices.Collect(bytes.Lines(buf.Bytes()))
 	if len(lines) != 2 {

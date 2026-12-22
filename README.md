@@ -16,7 +16,7 @@ code, and nothing to mock in tests.
 - Output always follows the EMF spec, and is tested against AWS's JSON Schema and fuzzed
 - Bad input is skipped and reported, instead of silently breaking the whole log line
 - Safe to use from several goroutines at once
-- Reuse one logger for each unit of work with `Flush`
+- Use a new logger for each unit of work, or reuse one
 - Lambda, EC2 and ECS dimensions and properties added for you
 - The same defaults and `AWS_EMF_*` settings as the official AWS libraries
 - Writes to stdout in Lambda, and straight to the CloudWatch agent elsewhere
@@ -147,9 +147,10 @@ writes either the old dimensions or the new ones.
 
 Once a dimension is removed, a metric or property may use its name, unless another context still has
 that dimension. A property the dimension had replaced is written again. `ServiceName` and
-`ServiceType` (and `LogGroup` on EC2 and ECS) stay reserved while the logger has the default dimensions,
-even after a context drops them, so the defaults can be written again. Contexts that were written on separate lines because they disagreed on a value
-share a line again once that value is removed.
+`ServiceType` (and `LogGroup` on EC2 and ECS) stay reserved while the logger has the default
+dimensions, even after a context drops them, so the defaults can be written again. Contexts that
+were written on separate lines because they disagreed on a value share a line again once that value
+is removed.
 
 ### Properties
 
@@ -234,12 +235,12 @@ logger.NewContext().Namespace("payments").Dimension("Provider", "paypal").Metric
 logger.Log() // two lines: one with "Provider":"card", one with "Provider":"paypal"
 ```
 
-`Flush()` removes the contexts after writing them. See [Reusing a logger with Flush](#reusing-a-logger-with-flush).
+`Log()` removes the contexts after writing them. See [Reusing a logger](#reusing-a-logger).
 
 ### Logging with defer
 
-Create a new logger for each unit of work, such as a request or a batch, and call `Log()` once at
-the end, or reuse one logger and call [`Flush()`](#reusing-a-logger-with-flush) at the end of each:
+Create a logger for each unit of work, such as a request or a batch, and call `Log()` once at the
+end, or [reuse one logger](#reusing-a-logger):
 
 ```go
 func processOrder(id string) error {
@@ -253,32 +254,22 @@ func processOrder(id string) error {
 }
 ```
 
-`Log()` doesn't clear anything. Each `Log()` writes every value added since `New()`, so calling it
-again writes the earlier values again. A metric logged once before each of two `Log()` calls comes
-out as `"Requests":1`, then `"Requests":[1,1]`. Values keep building up for as long as the logger
-lives, and every line keeps the timestamp set when `New()` was called (or by `WithTimestamp` or
-`SetTimestamp`).
+### Reusing a logger
 
-So in Lambda, with `Log()`, create the logger inside the handler, not at package level or in `init`.
-A logger shared across invocations double counts, keeps growing, and stamps every metric with the
-cold-start time. To share one logger, use `Flush()` instead.
-
-### Reusing a logger with Flush
-
-`Flush()` writes the same lines as `Log()`, then clears the metric values and properties, and
-removes the contexts, so the logger is ready for the next unit of work. This is how the official
-AWS libraries' `flush()` works. In Lambda, create the logger once, and flush it at the end of each
-invocation:
+`Log()` writes the metrics, then clears the metric values and properties, and removes the contexts,
+so the logger is ready for the next unit of work. This is how the official AWS libraries' `flush()`
+works, and `Flush()` does the same as `Log()`. In Lambda, create the logger once, and call `Log()` at
+the end of each invocation:
 
 ```go
 // Set up once: the namespace and the dimensions every invocation shares.
 var metrics = emf.New().Namespace("api").Dimension("Operation", "GetItem")
 
 func handler(ctx context.Context, req Request) (Response, error) {
-	defer metrics.Flush()
+	defer metrics.Log()
 
 	metrics.Property("requestId", req.ID).MetricAs("Requests", 1, emf.Count)
-	// A dimension for this request only goes in a context, which the flush removes.
+	// A dimension for this request only goes in a context, which Log removes.
 	metrics.NewContext().Namespace("billing").
 		Dimension("Customer", req.CustomerID).
 		MetricAs("Charges", 1, emf.Count)
@@ -290,47 +281,43 @@ func handler(ctx context.Context, req Request) (Response, error) {
 Each invocation writes `"Requests":1`, never `[1,1]`, and only its own customer.
 
 Put dimensions that change with each request in a context made inside the handler, or use
-`WithResetDimensionsOnFlush()` (below). A dimension added to the logger itself is kept by the flush,
-so a request that doesn't set it again writes the value from an earlier request.
+`WithResetDimensionsOnFlush()` (below). A dimension added to the logger itself is kept, so a request
+that doesn't set it again writes the value from an earlier request.
 
-After a flush:
+After `Log()`:
 
 - **Cleared:** metric values, and properties set with `Property` or `PropertyValue`. A metric name
   can be used again with another unit, or as a dimension or property, and a dimension or metric
   isn't reported as replacing a property that was cleared.
 - **Removed:** the contexts made with `NewContext`, with their dimensions, so one invocation's
   dimension values, such as a customer ID, are never written on the next one's lines. Make the
-  contexts for each unit of work after the last flush. A context kept after the flush that removed
+  contexts for each unit of work after the last `Log()`. A context kept after the `Log()` that removed
   it does nothing, and each use is reported to the error handler.
 - **Kept:** the namespace and dimensions of the logger's default context, its choice about the
-  Lambda default dimensions, and the Lambda properties, which are written on every line. Lambda
-  sets the X-Ray trace for each invocation, so each flush reads `traceId` again.
-- **Timestamp:** each flush writes the time it is called, so a logger kept for hours doesn't write
-  an old time. A timestamp set with `WithTimestamp` or `SetTimestamp` is written instead, by every
-  flush, until it is set again. `Log()` still writes the time of `New()`.
+  default dimensions, and the Lambda, EC2 or ECS properties, which are written on every line. Lambda
+  sets the X-Ray trace for each invocation, so each `Log()` reads `traceId` again.
+- **Timestamp:** each `Log()` writes the time it is called. A timestamp set with `WithTimestamp` or
+  `SetTimestamp` is written instead, every time, until it is set again.
 
-`Flush()` with no metrics writes nothing, as `Log()` does, but still clears the properties and
-removes the contexts. Values added from other goroutines while a flush runs are written by that
-flush or the next one, never both.
-
-On a reused logger, call only `Flush()`. `Log()` clears nothing, so a value logged by `Log()` is
-written again by the next `Flush()`, and `Log()` still writes the time of `New()`.
+`Log()` with no metrics writes nothing, but still clears the properties and removes the contexts.
+Values added from other goroutines while it runs are written by that `Log()` or the next one, never
+both.
 
 The pattern above assumes one invocation at a time in each process, which is how Lambda runs
 functions by default. If one process handles several requests at once, they share the logger: one
-request's `Flush()` writes the others' metrics and clears their properties. Then create a logger for
+request's `Log()` writes the others' metrics and clears their properties. Then create a logger for
 each request instead.
 
-To also drop the dimensions you added to the logger itself after each flush, so each unit of work
-adds its own, use `WithResetDimensionsOnFlush()`. Each flush then works like `ResetDimensions` on
+To also drop the dimensions you added to the logger itself after each `Log()`, so each unit of work
+adds its own, use `WithResetDimensionsOnFlush()`. Each `Log()` then works like `ResetDimensions` on
 the default context, including dimensions set with `SetDimensions`, and keeps its choice about the
-Lambda default dimensions: if it dropped them with `SetDimensions(false, ...)` or
-`ResetDimensions(false)`, it doesn't get them back.
+default dimensions: if it dropped them with `SetDimensions(false, ...)` or `ResetDimensions(false)`, it
+doesn't get them back.
 
 ```go
 metrics := emf.New(emf.WithResetDimensionsOnFlush()).Namespace("api")
-metrics.Dimension("Customer", "acme").Metric("Requests", 1).Flush() // "Dimensions":[["Customer"]]
-metrics.Metric("Requests", 1).Flush()                              // "Dimensions":[[]]
+metrics.Dimension("Customer", "acme").Metric("Requests", 1).Log() // "Dimensions":[["Customer"]]
+metrics.Metric("Requests", 1).Log()                              // "Dimensions":[[]]
 ```
 
 The official libraries differ on this default: Node.js keeps your dimensions after a flush, as this
@@ -338,23 +325,22 @@ library does, and Python drops them.
 
 ### Timestamps
 
-A logger writes the time `New()` was called, or with `Flush()`, the time of each flush. To record
-metrics for another time, such as when an event happened, set the timestamp with `WithTimestamp` or
-`SetTimestamp`:
+A logger writes the time of each `Log()`. To record metrics for another time, such as when an event
+happened, set the timestamp with `WithTimestamp` or `SetTimestamp`:
 
 ```go
-metrics.SetTimestamp(event.Time).Metric("Messages", 1).Flush()
+metrics.SetTimestamp(event.Time).Metric("Messages", 1).Log()
 ```
 
-A timestamp set either way applies to every line written afterwards, by `Log()` or `Flush()`, until
-it is set again. There is no way back to the time of each flush, and the zero `time.Time` isn't
+A timestamp set either way applies to every line written afterwards, until it is set again. There is
+no way back to the time of each `Log()`, and the zero `time.Time` isn't
 special: it is written as that time.
 
-So on a logger you reuse with `Flush()`, don't use `WithTimestamp`: every flush would write the time
-given to `New()`, and once that is more than 14 days old, CloudWatch stops publishing the metrics.
-Call `SetTimestamp` in every unit of work instead, as above, or use a separate logger for metrics
-with a timestamp of their own. Otherwise a unit of work that doesn't set it writes the timestamp of
-an earlier one.
+So on a logger you reuse, don't use `WithTimestamp`: every `Log()` would write the time given to
+`New()`, and once that is more than 14 days old, CloudWatch stops publishing the metrics. Call
+`SetTimestamp` in every unit of work instead, as above, or use a separate logger for metrics with a
+timestamp of their own. Otherwise a unit of work that doesn't set it writes the timestamp of an
+earlier one.
 
 The timestamp is checked against [CloudWatch's window](#spec-compliance-and-errors) each time a line
 is written, not when it is set.
@@ -367,8 +353,8 @@ These show what each option does. No logger needs them all:
 emf.New(
 	emf.WithWriter(os.Stdout),                     // write to stdout everywhere, or to any io.Writer
 	emf.WithAgentWriter(),                         // write to the CloudWatch agent, in Lambda too
-	emf.WithTimestamp(time.Now().Add(-time.Hour)), // record metrics for another time (not with Flush)
-	emf.WithResetDimensionsOnFlush(),              // drop your dimensions after each Flush
+	emf.WithTimestamp(time.Now().Add(-time.Hour)), // record metrics for another time (not on a reused logger)
+	emf.WithResetDimensionsOnFlush(),              // drop your dimensions after each Log
 	emf.WithLogGroup("my-logs"),                   // log group for the CloudWatch agent
 	emf.WithoutDimensions(),                       // leave out the default dimensions and properties
 	emf.WithSeparateDefaultDimensions(),           // write the default dimensions as their own set
@@ -415,7 +401,7 @@ Use `WithoutDimensions()` to leave out the dimensions and properties. To keep th
 the dimensions for one context, use `SetDimensions(false, ...)` with the sets that context should
 have, or `ResetDimensions(false)`, which also removes the dimensions you added to it. If X-Ray sampled
 the request, the trace ID is also added as a `traceId` property. The environment is read once, by
-`New`, and contexts made later with `NewContext` use the same values, except that each `Flush()` reads
+`New`, and contexts made later with `NewContext` use the same values, except that each `Log()` reads
 the trace ID again, since Lambda sets it for each invocation.
 
 ### EC2 and ECS defaults
@@ -440,8 +426,8 @@ image tag starts new series.
 
 **How it detects.** Lambda and ECS set environment variables. Anything else is EC2 if the instance
 metadata service answers, and otherwise nothing is added. The metadata is read once for each process,
-in the background, starting with the first `New()`, which doesn't wait. Only the first `Log()` or
-`Flush()` can wait for it, for at most a second. Outside AWS, that wait can be the full second. The
+in the background, starting with the first `New()`, which doesn't wait. Only the first `Log()` can
+wait for it, for at most a second. Outside AWS, that wait can be the full second. The
 result is kept for the life of the process, so if the metadata can't be read, it isn't tried again.
 
 **Choosing the environment.** Set `AWS_EMF_ENVIRONMENT` to skip the detection. Use `Local` on your own
@@ -462,7 +448,8 @@ even where the detection finds nothing, so a name that works on your computer al
 `AWS_EMF_ENVIRONMENT` set to `Agent` or `Local`, or `AWS_EC2_METADATA_DISABLED`, turns that off.
 
 **FireLens.** On ECS with FireLens, the log router picks the log group, so there is no `LogGroup`
-dimension. Lines go to the router, on port 25888 of `FLUENT_HOST`, unless `AWS_EMF_AGENT_ENDPOINT` is set. The router needs a TCP input on that port.
+dimension. Lines go to the router, on port 25888 of `FLUENT_HOST`, unless `AWS_EMF_AGENT_ENDPOINT`
+is set. The router needs a TCP input on that port.
 
 ### CloudWatch agent
 
@@ -542,7 +529,7 @@ Some input is reported, but still written:
 - **Timestamp:** CloudWatch only publishes metrics with a timestamp from 14 days in the past to
   2 hours in the future. It keeps a line outside that window as a log event, but won't turn it into
   metrics. A timestamp set with `WithTimestamp` or `SetTimestamp` is checked each time a line is
-  written, by `Log()` or `Flush()`.
+  written.
 - **Size:** CloudWatch Logs rejects log lines over 1 MB, usually because of very large properties.
 - **Replaced property:** a dimension or metric with the same key as a property replaces it. See
   [Properties](#properties).
@@ -559,14 +546,13 @@ emf.New(emf.WithErrorHandler(func(err error) {
 
 ### More than 100 metrics or values
 
-A single call to `Log()` or `Flush()` may write more than one line. The spec allows at most 100 metrics per log
+A single call to `Log()` may write more than one line. The spec allows at most 100 metrics per log
 event, and 100 values per metric, and CloudWatch drops every metric in an event that has more. So if
 you log more than 100 metrics at once (across all contexts that share a line), or a metric with more
 than 100 values, they are split across several lines. Contexts that disagree on a dimension value
 are also written on separate lines, and each of those is split the same way. Every line keeps the
 same timestamp and properties, and each metric keeps its own namespace, dimensions and dimension
-values. If your code reads the output (in tests, for example), expect one or more lines per `Log()`
-or `Flush()`.
+values. If your code reads the output (in tests, for example), expect one or more lines per `Log()`.
 
 ## Upgrading from v1
 
@@ -585,15 +571,19 @@ import "github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 
 **2. Check what changes for you:**
 
-| What                                                   | v1                 | v2                                | To keep v1's behaviour            |
-|--------------------------------------------------------|--------------------|-----------------------------------|-----------------------------------|
-| [Lambda default dimensions](#lambda-defaults)          | A set of their own | Added to each of your sets        | `WithSeparateDefaultDimensions()` |
-| [Lines outside Lambda](#cloudwatch-agent)              | stdout             | The CloudWatch agent              | `WithWriter(os.Stdout)`           |
-| [EC2 and ECS](#ec2-and-ecs-defaults)                   | Nothing added      | Default dimensions and properties | `WithoutEnvironmentDetection()`   |
-| [`AWS_EMF_*` settings](#settings-from-the-environment) | Not read           | Read                              | `WithoutEnvSettings()`            |
+| What                                                   | v1                                              | v2                                                     | To keep v1's behaviour                                          |
+|--------------------------------------------------------|-------------------------------------------------|--------------------------------------------------------|-----------------------------------------------------------------|
+| [Lambda default dimensions](#lambda-defaults)          | A set of their own                              | Added to each of your sets                             | `WithSeparateDefaultDimensions()`                               |
+| [Lines outside Lambda](#cloudwatch-agent)              | stdout                                          | The CloudWatch agent                                   | `WithWriter(os.Stdout)`                                         |
+| [EC2 and ECS](#ec2-and-ecs-defaults)                   | Nothing added                                   | Default dimensions and properties                      | `WithoutEnvironmentDetection()`                                 |
+| [`Log()`](#reusing-a-logger)                           | Kept every value, and wrote the time of `New()` | Clears what it wrote, and writes the time it is called | A new logger for each `Log()`, with `WithTimestamp(time.Now())` |
+| [`AWS_EMF_*` settings](#settings-from-the-environment) | Not read                                        | Read                                                   | `WithoutEnvSettings()`                                          |
 
 - **Dashboards and alarms:** changed dimensions or namespaces mean new series. The old ones stop getting
   data, so update anything that uses them.
+- **Calling `Log()` more than once:** each call now writes only the values added since the last one. If
+  you relied on earlier values being written again, add them again. Also make contexts with
+  `NewContext` again after each `Log()`, and set properties again.
 - **Outside Lambda:** if no CloudWatch agent is running, the metrics are lost. Run one, or use
   `WithWriter(os.Stdout)` if something reads your program's stdout. Use `WithErrorHandler` to find out
   about lines that can't be sent.
@@ -606,7 +596,8 @@ import "github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 `WithEnvironmentDetection()` no longer exist. Delete them. `WithAgentWriter()` still works, but is only
 needed in Lambda.
 
-To upgrade without changing any defaults, and then take the changes one at a time, start with:
+If your code calls `Log()` once for each logger, these options keep the rest of v1's behaviour, so you
+can take the changes one at a time:
 
 ```go
 emf.New(
@@ -620,7 +611,7 @@ emf.New(
 ## Concurrency
 
 A `Logger` and its contexts are safe to use from several goroutines at once. Lines from concurrent
-`Log()` and `Flush()` calls are never mixed together. The error handler may be called from several goroutines
+`Log()` calls are never mixed together. The error handler may be called from several goroutines
 too, and it can safely use the logger.
 
 ## Development

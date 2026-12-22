@@ -241,11 +241,11 @@ func ExampleContext_ResetDimensions() {
 // are kept, and contexts are made again for each unit of work. Each flush
 // writes the time it is called, unless a timestamp was set, as it is here so
 // the output stays the same.
-func ExampleLogger_Flush() {
+func ExampleLogger_Log_reuse() {
 	logger := emf.New(example).Namespace("api").Dimension("Operation", "GetItem")
 
 	handle := func(requestID, customer string) {
-		defer logger.Flush()
+		defer logger.Log()
 		logger.Property("requestId", requestID).MetricAs("Requests", 1, emf.Count)
 		logger.NewContext().Namespace("billing").Dimension("Customer", customer).MetricAs("Charges", 1, emf.Count)
 	}

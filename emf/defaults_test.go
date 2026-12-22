@@ -2,8 +2,11 @@ package emf_test
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
@@ -87,5 +90,36 @@ func TestDefaults(t *testing.T) {
 		if !strings.Contains(line, want) {
 			t.Errorf("expected %s in line: %s", want, line)
 		}
+	}
+}
+
+// TestLogClears checks that Log and Flush do the same: each writes only what
+// was added since the last one, with the time it is called.
+func TestLogClears(t *testing.T) {
+	for name, write := range map[string]func(*emf.Logger){"Log": (*emf.Logger).Log, "Flush": (*emf.Logger).Flush} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var buf bytes.Buffer
+				logger := emf.New(emf.WithWriter(&buf)).Namespace("api").Dimension("Operation", "GetItem")
+				logger.Metric("Requests", 1).Property("requestId", "1")
+				logger.NewContext().Namespace("billing").Metric("Charges", 1)
+				time.Sleep(time.Hour)
+				first := time.Now().UnixMilli()
+				write(logger)
+				write(logger) // nothing to write
+				time.Sleep(time.Hour)
+				second := time.Now().UnixMilli()
+				logger.Metric("Requests", 1)
+				write(logger)
+
+				const directive = `{"Namespace":"api","Dimensions":[["Operation"]],"Metrics":[{"Name":"Requests","Unit":"None"}]}`
+				want := fmt.Sprintf(`{"Charges":1,"Operation":"GetItem","Requests":1,"_aws":{"Timestamp":%d,"CloudWatchMetrics":[%s,`+
+					`{"Namespace":"billing","Dimensions":[[]],"Metrics":[{"Name":"Charges","Unit":"None"}]}]},"requestId":"1"}`+"\n"+
+					`{"Operation":"GetItem","Requests":1,"_aws":{"Timestamp":%d,"CloudWatchMetrics":[%s]}}`+"\n", first, directive, second, directive)
+				if got := buf.String(); got != want {
+					t.Errorf("got\n%s, expected\n%s", got, want)
+				}
+			})
+		})
 	}
 }
