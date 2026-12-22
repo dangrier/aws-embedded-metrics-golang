@@ -7,9 +7,10 @@
 // Only significant changes count: any increase in allocations, or memory
 // or time over their limits.
 //
-// Run it from the repository with:
+// It is a separate module, so its dependencies stay out of the library's
+// go.mod. Run it from the root of the repository with:
 //
-//	go tool benchcompare [-base main] [-rounds 10]
+//	go -C internal/cmd/benchcompare tool benchcompare [-base main] [-rounds 10]
 //
 // It exits with status 1 on a regression and 2 on any other error.
 package main

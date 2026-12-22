@@ -1,7 +1,9 @@
 version: 2
 updates:
   - package-ecosystem: gomod
-    directory: /
+    directories:
+      - /
+      - /internal/cmd/benchcompare
     schedule:
       interval: weekly
   - package-ecosystem: github-actions

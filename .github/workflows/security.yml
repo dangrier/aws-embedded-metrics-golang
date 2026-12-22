@@ -99,3 +99,7 @@ jobs:
             echo "::error::Vulnerable code is called: $called"
             exit 1
           fi
+      # A separate module, so the scan above doesn't include it.
+      - name: Check benchcompare
+        if: ${{ !cancelled() }}
+        run: govulncheck -C internal/cmd/benchcompare ./...
