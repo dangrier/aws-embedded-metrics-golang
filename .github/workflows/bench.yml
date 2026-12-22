@@ -21,8 +21,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: internal/cmd/benchcompare/go.mod
       - name: Compare with base branch
         env:
           BASE_REF: origin/${{ github.base_ref }}
-        run: go tool benchcompare -base "$BASE_REF" -rounds 10
+        run: go -C internal/cmd/benchcompare tool benchcompare -base "$BASE_REF" -rounds 10

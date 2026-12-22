@@ -49,3 +49,24 @@ jobs:
       - run: go build ./...
       - run: go vet ./...
       - run: go test -race -cover ./...
+
+  # A separate module, so ./... in the jobs above doesn't include it.
+  benchcompare:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: internal/cmd/benchcompare
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: internal/cmd/benchcompare/go.mod
+          cache-dependency-path: internal/cmd/benchcompare/go.sum
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: v2.14
+          working-directory: internal/cmd/benchcompare
+      - run: go vet ./...
+      - run: go test -race -cover ./...
