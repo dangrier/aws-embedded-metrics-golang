@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 const (
@@ -109,7 +109,7 @@ func TestEnvironmentDetection(t *testing.T) {
 		ec2, ecs  string
 		env       map[string]string // {url} is the ECS metadata address
 		opts      []emf.LoggerOption
-		off       bool // without WithEnvironmentDetection
+		off       bool // with WithoutEnvironmentDetection
 		given     func(*emf.Logger)
 		sets      []any // [[]] if nil
 		members   map[string]any
@@ -133,8 +133,8 @@ func TestEnvironmentDetection(t *testing.T) {
 			members: map[string]any{"Service": "checkout"},
 		},
 		{
-			name: "nothing found, with a merged dimension",
-			opts: []emf.LoggerOption{emf.WithMergedDefaultDimensions()},
+			name: "nothing found, with a dimension and separate defaults",
+			opts: []emf.LoggerOption{emf.WithSeparateDefaultDimensions()},
 			given: func(l *emf.Logger) {
 				l.Dimension("Service", "checkout")
 			},
@@ -148,14 +148,14 @@ func TestEnvironmentDetection(t *testing.T) {
 			sets: []any{defaultSet}, members: ec2Members, logGroup: "Unknown-metrics",
 		},
 		{
-			name: "EC2, with a dimension", ec2: ec2Document,
+			name: "EC2, with a dimension and separate defaults", ec2: ec2Document,
+			opts:  []emf.LoggerOption{emf.WithSeparateDefaultDimensions()},
 			given: func(l *emf.Logger) { l.Dimension("Service", "checkout") },
 			sets:  []any{defaultSet, []any{"Service"}}, logGroup: "Unknown-metrics",
 			members: with(ec2Members, map[string]any{"Service": "checkout"}),
 		},
 		{
-			name: "EC2, with a merged dimension", ec2: ec2Document,
-			opts:  []emf.LoggerOption{emf.WithMergedDefaultDimensions()},
+			name: "EC2, with a dimension", ec2: ec2Document,
 			given: func(l *emf.Logger) { l.Dimension("Service", "checkout") },
 			sets:  []any{append(defaultSet[:3:3], "Service")}, logGroup: "Unknown-metrics",
 			members: with(ec2Members, map[string]any{"Service": "checkout"}),
@@ -171,18 +171,18 @@ func TestEnvironmentDetection(t *testing.T) {
 			given: func(l *emf.Logger) {
 				l.Dimension("ServiceName", "mine").Property("instanceId", "mine").Metric("imageId", 1)
 			},
-			sets: []any{defaultSet, []any{"ServiceName"}}, logGroup: "Unknown-metrics",
+			sets: []any{defaultSet}, logGroup: "Unknown-metrics",
 			members: with(ec2Members, map[string]any{"ServiceName": "mine", "instanceId": "mine", "imageId": 1.0}),
 		},
 		{
 			name: "EC2, with settings", ec2: ec2Document,
 			env:  map[string]string{"AWS_EMF_SERVICE_NAME": "checkout", "AWS_EMF_SERVICE_TYPE": "api"},
-			opts: []emf.LoggerOption{emf.WithEnvSettings()},
 			sets: []any{defaultSet}, logGroup: "checkout-metrics",
 			members: with(ec2Members, map[string]any{"LogGroup": "checkout-metrics", "ServiceName": "checkout", "ServiceType": "api"}),
 		},
 		{
-			name: "EC2, settings not turned on", ec2: ec2Document,
+			name: "EC2, without settings", ec2: ec2Document,
+			opts: []emf.LoggerOption{emf.WithoutEnvSettings()},
 			env:  map[string]string{"AWS_EMF_SERVICE_NAME": "checkout"},
 			sets: []any{defaultSet}, members: ec2Members, logGroup: "Unknown-metrics",
 		},
@@ -288,8 +288,8 @@ func TestEnvironmentDetection(t *testing.T) {
 
 			var buf bytes.Buffer
 			opts := []emf.LoggerOption{emf.WithWriter(&buf), emf.WithErrorHandler(func(err error) { t.Error(err) })}
-			if !tc.off {
-				opts = append(opts, emf.WithEnvironmentDetection())
+			if tc.off {
+				opts = append(opts, emf.WithoutEnvironmentDetection())
 			}
 			opts = append(opts, tc.opts...)
 
@@ -353,9 +353,9 @@ func TestEnvironmentDetectionContexts(t *testing.T) {
 				}
 				useMetadata(t, m)
 				var buf bytes.Buffer
-				opts := []emf.LoggerOption{emf.WithWriter(&buf), emf.WithEnvironmentDetection()}
-				if merged {
-					opts = append(opts, emf.WithMergedDefaultDimensions())
+				opts := []emf.LoggerOption{emf.WithWriter(&buf)}
+				if !merged {
+					opts = append(opts, emf.WithSeparateDefaultDimensions())
 				}
 				l := emf.New(opts...)
 				l.NewContext().Namespace("own").Dimension("a", "1").Dimension("b", "2").Metric("m1", 1)
@@ -411,13 +411,13 @@ func TestEnvironmentDetectionSlow(t *testing.T) {
 			var buf bytes.Buffer
 			var l *emf.Logger
 			timed("New", 200*time.Millisecond, func() {
-				l = emf.New(emf.WithWriter(&buf), emf.WithEnvironmentDetection())
+				l = emf.New(emf.WithWriter(&buf))
 			})
 			timed("adding a metric", 200*time.Millisecond, func() { l.Dimension("a", "b").Metric("Requests", 1) })
 			timed("the first Flush", 3*time.Second, l.Flush)
 			assertCompliant(t, buf.Bytes())
 			timed("the next logger", 200*time.Millisecond, func() {
-				emf.New(emf.WithWriter(&buf), emf.WithEnvironmentDetection()).Metric("Requests", 1).Log()
+				emf.New(emf.WithWriter(&buf)).Metric("Requests", 1).Log()
 			})
 			if got := strings.Contains(buf.String(), `"ServiceType":"AWS::ECS::Container"`); got != ecs {
 				t.Errorf("has the ECS service type: %v, expected %v: %s", got, ecs, buf.String())
@@ -435,7 +435,7 @@ func TestEnvironmentDetectionConcurrent(t *testing.T) {
 	m := &fakeMetadata{ec2: ec2Document, delay: 10 * time.Millisecond}
 	useMetadata(t, m)
 	var buf syncBuffer
-	opts := []emf.LoggerOption{emf.WithWriter(&buf), emf.WithEnvironmentDetection(), emf.WithMergedDefaultDimensions()}
+	opts := []emf.LoggerOption{emf.WithWriter(&buf)}
 	shared := emf.New(opts...)
 	var wg sync.WaitGroup
 	for range 20 {
@@ -482,7 +482,7 @@ func TestEnvironmentDetectionReservedNames(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			var errs []error
-			l := emf.New(emf.WithWriter(&bytes.Buffer{}), emf.WithEnvironmentDetection(), emf.WithErrorHandler(func(err error) {
+			l := emf.New(emf.WithWriter(&bytes.Buffer{}), emf.WithErrorHandler(func(err error) {
 				errs = append(errs, err)
 			}))
 			for range 2 {
@@ -506,7 +506,7 @@ func TestEnvironmentOverrideInvalid(t *testing.T) {
 	t.Setenv("AWS_EMF_ENVIRONMENT", "Azure")
 	var buf bytes.Buffer
 	var errs []error
-	emf.New(emf.WithWriter(&buf), emf.WithEnvironmentDetection(), emf.WithErrorHandler(func(err error) {
+	emf.New(emf.WithWriter(&buf), emf.WithErrorHandler(func(err error) {
 		errs = append(errs, err)
 	})).Metric("Requests", 1).Log()
 	if len(errs) != 1 || !errors.Is(errs[0], emf.ErrInvalid) || !strings.Contains(errs[0].Error(), `AWS_EMF_ENVIRONMENT "Azure"`) {
@@ -514,29 +514,5 @@ func TestEnvironmentOverrideInvalid(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `"instanceId":"i-1"`) {
 		t.Errorf("environment not detected: %s", buf.String())
-	}
-}
-
-// TestFireLensAgent checks that WithAgentWriter uses the log router next to
-// an ECS container.
-func TestFireLensAgent(t *testing.T) {
-	m := &fakeMetadata{ecs: ecsDocument}
-	useMetadata(t, m)
-	t.Setenv("ECS_CONTAINER_METADATA_URI", m.URL+"/ecs")
-	t.Setenv("FLUENT_HOST", "::1")
-	for _, tc := range []struct {
-		opts     []emf.LoggerOption
-		env      string
-		expected string
-	}{
-		{opts: []emf.LoggerOption{emf.WithEnvironmentDetection()}, expected: "tcp://[::1]:25888"},
-		{opts: []emf.LoggerOption{emf.WithEnvironmentDetection()}, env: "udp://127.0.0.1:1", expected: "udp://127.0.0.1:1"},
-		{expected: "tcp://127.0.0.1:25888"},
-	} {
-		t.Setenv("AWS_EMF_AGENT_ENDPOINT", tc.env)
-		l := emf.New(append(tc.opts, emf.WithAgentWriter())...)
-		if got := emf.AgentEndpoint(l); got != tc.expected {
-			t.Errorf("endpoint is %s, expected %s", got, tc.expected)
-		}
 	}
 }

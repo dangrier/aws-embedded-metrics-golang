@@ -2,7 +2,7 @@ package emf
 
 import "os"
 
-// Environment variables WithEnvSettings reads, shared with the official AWS
+// Environment variables with settings, shared with the official AWS
 // libraries.
 const (
 	envNamespace     = "AWS_EMF_NAMESPACE"
@@ -20,16 +20,15 @@ const defaultNamespace = "aws-embedded-metrics"
 // allows.
 const maxLogNameLen = 512
 
-// WithEnvSettings reads the AWS_EMF_* environment variables the official AWS
-// libraries are configured with, so services in different languages can share
-// their settings:
+// WithoutEnvSettings stops New reading these settings from the environment.
+// They are the ones the official AWS libraries are configured with, so
+// services in different languages can share them:
 //
 //   - AWS_EMF_NAMESPACE is the namespace of each context that isn't given one
 //     with Namespace, instead of aws-embedded-metrics.
 //   - AWS_EMF_SERVICE_NAME and AWS_EMF_SERVICE_TYPE are the values of the
 //     default dimensions ServiceName and ServiceType, instead of the function
-//     name and AWS::Lambda::Function, or the values WithEnvironmentDetection
-//     finds on EC2 and ECS. They only replace those values, so they do nothing
+//     name and AWS::Lambda::Function, or the values found on EC2 and ECS. They only replace those values, so they do nothing
 //     when the logger has no default dimensions, such as with
 //     WithoutDimensions.
 //   - AWS_EMF_LOG_GROUP_NAME is the log group for the CloudWatch agent, unless
@@ -40,9 +39,12 @@ const maxLogNameLen = 512
 // is empty is the same as one that isn't set. One that CloudWatch wouldn't
 // accept is skipped, and reported to the error handler the first time the
 // logger is used. The variables are read once, by New.
-func WithEnvSettings() LoggerOption {
+//
+// AWS_EMF_AGENT_ENDPOINT and AWS_EMF_ENVIRONMENT are still read with this
+// option. See WithAgentWriter and WithoutEnvironmentDetection.
+func WithoutEnvSettings() LoggerOption {
 	return func(l *Logger) {
-		l.envSettings = true
+		l.withoutEnvSettings = true
 	}
 }
 

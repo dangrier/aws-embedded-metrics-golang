@@ -16,6 +16,14 @@
 // function, call Flush instead, which writes the same lines and then clears
 // the metric values and properties.
 //
+// The defaults are those of the official AWS libraries. Lines go to stdout in
+// Lambda, and to the CloudWatch agent elsewhere (see WithAgentWriter). Set
+// AWS_EMF_ENVIRONMENT to Local to write to stdout on your own computer and in
+// tests. Lambda, EC2 and ECS dimensions are added to each of your dimension
+// sets (see WithSeparateDefaultDimensions and WithoutEnvironmentDetection),
+// and settings are read from the AWS_EMF_* environment variables (see
+// WithoutEnvSettings).
+//
 // Output always follows the EMF specification. Input that would break it is
 // skipped and reported to the WithErrorHandler handler, and the rest is still
 // logged. A Logger is safe to use from several goroutines at once.

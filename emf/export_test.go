@@ -1,5 +1,7 @@
 package emf
 
+import "os"
+
 // UseEC2Metadata makes detection read url instead of the real EC2 metadata
 // service, and forgets any metadata already read. It returns a func that
 // puts the real one back.
@@ -15,8 +17,14 @@ func UseEC2Metadata(url string) (restore func()) {
 	return func() { set(real) }
 }
 
-// AgentEndpoint returns the endpoint l writes to.
-func AgentEndpoint(l *Logger) string {
-	w := l.out.(*AgentWriter)
-	return w.network + "://" + w.address
+// Destination returns where l writes: stdout, the endpoint of an agent, or
+// another writer.
+func Destination(l *Logger) string {
+	if w, ok := l.out.(*AgentWriter); ok {
+		return w.network + "://" + w.address
+	}
+	if l.out == os.Stdout {
+		return "stdout"
+	}
+	return "other"
 }

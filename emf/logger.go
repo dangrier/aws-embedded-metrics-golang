@@ -30,19 +30,20 @@ type Logger struct {
 	defaultProperties map[string]any // the environment's properties and traceId
 	properties        map[string]any // set with Property (a string) or PropertyValue (a json.RawMessage)
 	withoutDimensions bool
-	mergeDefaults     bool
-	envSettings       bool               // set by WithEnvSettings
-	detect            bool               // set by WithEnvironmentDetection
-	detection         *detection         // nil unless New needs EC2 or ECS metadata
-	defaults          *defaultDimensions // nil if the environment has none, or with WithoutDimensions
-	defaultKeys       DimensionSet       // reserved for defaults, even if detection finds none
-	namespace         string             // of contexts that aren't given one
-	logGroupName      string
-	logGroupSet       bool // set by WithLogGroup, so the environment doesn't replace it
-	logStreamName     string
-	onError           func(error)
-	registry          *registry
-	writeMu           sync.Mutex
+	separateDefaults  bool // set by WithSeparateDefaultDimensions
+	// The two fields below are set by the options of the same names.
+	withoutEnvSettings bool
+	withoutDetection   bool               // WithoutEnvironmentDetection
+	detection          *detection         // nil unless New needs EC2 or ECS metadata
+	defaults           *defaultDimensions // nil if the environment has none, or with WithoutDimensions
+	defaultKeys        DimensionSet       // reserved for defaults, even if detection finds none
+	namespace          string             // of contexts that aren't given one
+	logGroupName       string
+	logGroupSet        bool // set by WithLogGroup, so the environment doesn't replace it
+	logStreamName      string
+	onError            func(error)
+	registry           *registry
+	writeMu            sync.Mutex
 }
 
 // Context gives ability to add another MetricDirective section for Logger.
@@ -82,7 +83,7 @@ type defaultDimensions struct {
 
 	set    DimensionSet
 	values []dimensionValue
-	merge  bool           // set by WithMergedDefaultDimensions
+	merge  bool           // unless WithSeparateDefaultDimensions is used
 	sets   []DimensionSet // {set}, written for a context with no sets of its own
 }
 
@@ -132,9 +133,9 @@ type dimensionValue struct {
 // LoggerOption defines a function that can be used to customize a logger.
 type LoggerOption func(l *Logger)
 
-// WithWriter customizes the writer used by a logger. To write to the
-// CloudWatch agent, use WithAgentWriter, or pass a NewAgentWriter, which
-// reconnects after a failure.
+// WithWriter customizes the writer used by a logger. By default, it is
+// os.Stdout in Lambda, or if AWS_EMF_ENVIRONMENT is Local, and otherwise the
+// CloudWatch agent (see WithAgentWriter).
 func WithWriter(w io.Writer) LoggerOption {
 	return func(l *Logger) {
 		l.out = w
@@ -169,33 +170,32 @@ func WithResetDimensionsOnFlush() LoggerOption {
 }
 
 // WithoutDimensions ignores the default properties and dimensions of AWS
-// Lambda, and those WithEnvironmentDetection adds on EC2 and ECS.
+// Lambda, EC2 and ECS. EC2 and ECS metadata isn't read.
 func WithoutDimensions() LoggerOption {
 	return func(l *Logger) {
 		l.withoutDimensions = true
 	}
 }
 
-// WithMergedDefaultDimensions adds the Lambda default dimensions,
-// ServiceName and ServiceType, to each of your dimension sets, as the
-// official AWS libraries do, instead of writing them as a separate set. A
-// context without dimension sets of its own still gets the default set,
-// unless it dropped the defaults with ResetDimensions(false) or
-// SetDimensions(false, ...).
-// Each metric is then published once per set of yours, instead of once more
-// for the default set, so it costs less. The 30-key limit of a dimension set
-// counts the default keys it doesn't already have, so a set of yours can have
-// at most 28 other keys.
+// WithSeparateDefaultDimensions writes the default dimensions, such as
+// ServiceName and ServiceType in Lambda, as a dimension set of their own, as
+// v1 did, instead of adding them to each of your sets. Each metric is then
+// published once per set of yours, and once more for the default set, so it
+// costs more.
 //
-// With WithEnvironmentDetection, it also applies to the default dimensions on
-// EC2 and ECS. They include LogGroup, so there a set of yours can have at most
-// 27 other keys.
+// Without this option, they are added to each of your sets, as in the official
+// AWS libraries. A context without dimension sets of its own gets the default
+// set, unless it dropped the defaults with ResetDimensions(false) or
+// SetDimensions(false, ...). The 30-key limit of a dimension set counts the
+// default keys it doesn't already have, so a set of yours can have at most 28
+// other keys in Lambda, and 27 on EC2 and ECS, where the defaults include
+// LogGroup.
 //
 // It does nothing where there are no default dimensions, or with
 // WithoutDimensions.
-func WithMergedDefaultDimensions() LoggerOption {
+func WithSeparateDefaultDimensions() LoggerOption {
 	return func(l *Logger) {
-		l.mergeDefaults = true
+		l.separateDefaults = true
 	}
 }
 
@@ -221,16 +221,16 @@ func WithErrorHandler(fn func(error)) LoggerOption {
 }
 
 // New creates logger with reasonable defaults for Lambda functions:
-// - Prints to os.Stdout.
-// - Context based on Lambda environment variables.
+// - Prints to os.Stdout in Lambda, and otherwise to the CloudWatch agent.
+// - Context based on Lambda environment variables, or on EC2 or ECS metadata.
+// - Settings from the AWS_EMF_* environment variables.
 // - Timestamp set to the time when New was called, for Log. Flush writes
 // the time it is called instead.
 // Specify LoggerOptions to customize the logger. The Lambda environment
-// variables, and those WithEnvSettings reads, are read once, by New, and contexts made later with NewContext
+// variables, and the AWS_EMF_* ones, are read once, by New, and contexts made later with NewContext
 // use the same values.
 func New(opts ...LoggerOption) *Logger {
 	l := Logger{
-		out:       os.Stdout,
 		timestamp: time.Now().UnixMilli(),
 		namespace: defaultNamespace,
 	}
@@ -244,7 +244,11 @@ func New(opts ...LoggerOption) *Logger {
 
 	env := l.detectEnvironment()
 
-	if l.agent {
+	switch {
+	case l.out != nil: // set by WithWriter
+	case !l.agent && (env == environmentLambda || env == environmentLocal):
+		l.out = os.Stdout
+	default:
 		out, err := sharedAgentWriter(agentEndpointIn(env))
 		if err != nil {
 			l.registry.report(fmt.Errorf("%w, so %s is used", err, defaultAgentEndpoint))
@@ -252,7 +256,7 @@ func New(opts ...LoggerOption) *Logger {
 		l.out = out
 	}
 
-	if l.envSettings {
+	if !l.withoutEnvSettings {
 		l.namespace = l.envSetting(envNamespace, maxNameLen, l.namespace)
 		if !l.logGroupSet {
 			l.logGroupName = l.envSetting(envLogGroupName, maxLogNameLen, "")
@@ -262,11 +266,13 @@ func New(opts ...LoggerOption) *Logger {
 
 	if !l.withoutDimensions {
 		switch env {
-		case environmentOther:
+		case environmentOther, environmentLocal:
 		case environmentLambda:
 			l.setLambdaDefaults()
 		default:
-			l.startDetection(env)
+			if !l.withoutDetection {
+				l.startDetection(env)
+			}
 		}
 	}
 	if l.defaults != nil {
@@ -287,11 +293,11 @@ func (l *Logger) setLambdaDefaults() {
 	if serviceName == "" { // AWS_EMF_ENVIRONMENT is Lambda
 		serviceName = unknownService
 	}
-	if l.envSettings {
+	if !l.withoutEnvSettings {
 		serviceName = l.envSetting(envServiceName, maxDimensionValueLen, serviceName)
 		serviceType = l.envSetting(envServiceType, maxDimensionValueLen, serviceType)
 	}
-	l.defaults = newDefaultDimensions("", serviceName, serviceType, l.mergeDefaults)
+	l.defaults = newDefaultDimensions("", serviceName, serviceType, !l.separateDefaults)
 	l.setDefaultProperty("executionEnvironment", os.Getenv("AWS_EXECUTION_ENV"))
 	l.setDefaultProperty("memorySize", os.Getenv("AWS_LAMBDA_FUNCTION_MEMORY_SIZE"))
 	l.setDefaultProperty("functionVersion", os.Getenv("AWS_LAMBDA_FUNCTION_VERSION"))
@@ -450,9 +456,9 @@ func (l *Logger) Dimension(key, value string) *Logger {
 // once, and the last value wins. If the context already has a set with the
 // same keys, in any order, the set isn't added again, but the values are
 // updated. A key that is already a property replaces it, and that is
-// reported. With WithMergedDefaultDimensions in Lambda, a set may have at
-// most 30 keys including ServiceName and ServiceType, unless the context
-// dropped the defaults.
+// reported. A set may have at most 30 keys including the default
+// dimensions, unless the context dropped them, or the logger was made with
+// WithSeparateDefaultDimensions.
 func (l *Logger) DimensionSet(dimensions ...Dimension) *Logger {
 	l.registry.do(func() { l.defaultContext.dimensionSet(dimensions) })
 	return l
@@ -965,9 +971,9 @@ func (c *Context) Dimension(key, value string) *Context {
 // once, and the last value wins. If the context already has a set with the
 // same keys, in any order, the set isn't added again, but the values are
 // updated. A key that is already a property replaces it, and that is
-// reported. With WithMergedDefaultDimensions in Lambda, a set may have at
-// most 30 keys including ServiceName and ServiceType, unless the context
-// dropped the defaults.
+// reported. A set may have at most 30 keys including the default
+// dimensions, unless the context dropped them, or the logger was made with
+// WithSeparateDefaultDimensions.
 func (c *Context) DimensionSet(dimensions ...Dimension) *Context {
 	c.do(func() { c.dimensionSet(dimensions) })
 	return c
@@ -1004,7 +1010,7 @@ func (c *Context) ResetDimensions(useDefault bool) *Context {
 // the new ones. With useDefault false, the context stops writing the Lambda
 // default dimensions, as the official AWS libraries' setDimensions does. With
 // useDefault true, they are kept, or written again if they were dropped, and
-// WithMergedDefaultDimensions merges them into each set.
+// are merged into each set, unless WithSeparateDefaultDimensions is used.
 //
 // Each set is added as with DimensionSet: an invalid set is skipped and
 // reported while the others are still added, a set with the same keys as an

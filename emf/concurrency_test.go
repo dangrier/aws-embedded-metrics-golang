@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 // syncBuffer is a bytes.Buffer that is safe to write from several

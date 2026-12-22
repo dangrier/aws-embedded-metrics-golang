@@ -5,7 +5,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 	"github.com/kinbiko/jsonassert"
 )
 
@@ -350,6 +350,7 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "lambda contexts disagree on another dimension",
+		new:  newSeparate,
 		env: map[string]string{
 			"AWS_LAMBDA_FUNCTION_NAME":        "some-func-name",
 			"AWS_EXECUTION_ENV":               "golang",
@@ -415,7 +416,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, no dimension sets",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Metric("foo", 33)
@@ -424,7 +424,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, one dimension set",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Service", "checkout").Metric("Orders", 1)
@@ -433,7 +432,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, several dimension sets",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.
@@ -445,7 +443,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, set already has ServiceName",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			// Both sets become [ServiceName ServiceType Operation], so it is
@@ -459,7 +456,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, default set added by hand",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.
@@ -473,7 +469,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, contexts disagree on another dimension",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Provider", "card").Metric("Declined", 1)
@@ -484,7 +479,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, contexts agree",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Provider", "card").Metric("Declined", 1)
@@ -495,7 +489,7 @@ var emfTestCases = []emfTestCase{
 	{
 		name: "merged defaults, without dimensions",
 		new: func(buf *bytes.Buffer) *emf.Logger {
-			return emf.New(emf.WithMergedDefaultDimensions(), emf.WithoutDimensions(), emf.WithWriter(buf))
+			return emf.New(emf.WithoutDimensions(), emf.WithWriter(buf))
 		},
 		env: lambdaEnv,
 		given: func(logger *emf.Logger) {
@@ -505,7 +499,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, outside Lambda",
-		new:  newMerged,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("a", "b").Metric("c", 11)
 		},
@@ -537,7 +530,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, reset without defaults",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Service", "checkout").ResetDimensions(false).Metric("Orders", 1)
@@ -546,7 +538,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, reset with defaults",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Service", "checkout").ResetDimensions(true).Metric("foo", 33)
@@ -594,6 +585,7 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "set dimensions with defaults, several sets",
+		new:  newSeparate,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Old", "x").
@@ -607,7 +599,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, set dimensions with defaults, several sets",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Old", "x").
@@ -620,7 +611,6 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "merged defaults, set dimensions without defaults",
-		new:  newMerged,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.SetDimensions(false, []emf.Dimension{emf.NewDimension("Service", "checkout")}).Metric("Orders", 1)
@@ -694,6 +684,7 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "context drops the defaults and disagrees with the default context",
+		new:  newSeparate,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Provider", "card").Metric("Declined", 1)
@@ -717,6 +708,7 @@ var emfTestCases = []emfTestCase{
 	},
 	{
 		name: "flush in Lambda writes the Lambda properties and dimensions on every line",
+		new:  newSeparate,
 		env:  lambdaEnv,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Service", "checkout").MetricAs("memorySize", 256, emf.Megabytes)
@@ -729,7 +721,6 @@ var emfTestCases = []emfTestCase{
 	{
 		name: "flush with merged Lambda defaults",
 		env:  lambdaEnv,
-		new:  newMerged,
 		given: func(logger *emf.Logger) {
 			logger.Dimension("Service", "checkout").Metric("Orders", 1)
 			logger.NewContext().Namespace("other").Metric("Refunds", 1)
@@ -743,7 +734,7 @@ var emfTestCases = []emfTestCase{
 		name: "flush resets dimensions with WithResetDimensionsOnFlush",
 		env:  lambdaEnv,
 		new: func(buf *bytes.Buffer) *emf.Logger {
-			return emf.New(emf.WithResetDimensionsOnFlush(), emf.WithWriter(buf))
+			return emf.New(emf.WithResetDimensionsOnFlush(), emf.WithSeparateDefaultDimensions(), emf.WithWriter(buf))
 		},
 		given: func(logger *emf.Logger) {
 			logger.SetDimensions(false, []emf.Dimension{emf.NewDimension("Region", "au")}).Metric("Orders", 1)
@@ -797,10 +788,10 @@ var lambdaEnv = map[string]string{
 	"AWS_LAMBDA_LOG_STREAM_NAME":      "log/stream",
 }
 
-// newMerged creates a logger that merges the Lambda default dimensions into
-// each dimension set.
-func newMerged(buf *bytes.Buffer) *emf.Logger {
-	return emf.New(emf.WithMergedDefaultDimensions(), emf.WithWriter(buf))
+// newSeparate creates a logger that writes the Lambda default dimensions as a
+// set of their own.
+func newSeparate(buf *bytes.Buffer) *emf.Logger {
+	return emf.New(emf.WithSeparateDefaultDimensions(), emf.WithWriter(buf))
 }
 
 // run sets up the environment, logs and returns the output.

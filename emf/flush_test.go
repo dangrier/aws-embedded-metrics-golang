@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 // flushedLine is the part of a log line the flush tests look at.
@@ -323,8 +323,8 @@ func TestFlushDimensions(t *testing.T) {
 					if reset {
 						opts = append(opts, emf.WithResetDimensionsOnFlush())
 					}
-					if merged {
-						opts = append(opts, emf.WithMergedDefaultDimensions())
+					if !merged {
+						opts = append(opts, emf.WithSeparateDefaultDimensions())
 					}
 					logger := emf.New(opts...).
 						SetDimensions(useDefault, []emf.Dimension{emf.NewDimension("Plan", "pro")}).
@@ -533,7 +533,7 @@ func TestConcurrentFlush(t *testing.T) {
 func TestConcurrentFlushAndLog(t *testing.T) {
 	t.Setenv("AWS_LAMBDA_FUNCTION_NAME", "fn")
 	var out syncBuffer
-	logger := emf.New(emf.WithWriter(&out), emf.WithMergedDefaultDimensions(), emf.WithResetDimensionsOnFlush())
+	logger := emf.New(emf.WithWriter(&out), emf.WithResetDimensionsOnFlush())
 
 	const (
 		goroutines = 8

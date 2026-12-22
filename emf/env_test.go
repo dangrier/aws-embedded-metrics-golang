@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
-// envSettings has a value for every variable WithEnvSettings reads.
+// envSettings has a value for every variable WithoutEnvSettings turns off.
 var envSettings = map[string]string{
 	"AWS_EMF_NAMESPACE":       "env-namespace",
 	"AWS_EMF_SERVICE_NAME":    "env-service",
@@ -58,20 +58,19 @@ func TestEnvSettings(t *testing.T) {
 		{
 			name: "off",
 			env:  []map[string]string{envSettings, lambda},
-			// Nothing changes until the option is used.
+			opts: []emf.LoggerOption{emf.WithoutEnvSettings()},
+
 			serviceName: "fn", serviceType: "AWS::Lambda::Function",
 		},
 		{
 			name: "nothing set",
 			env:  []map[string]string{lambda},
-			opts: []emf.LoggerOption{emf.WithEnvSettings()},
 
 			serviceName: "fn", serviceType: "AWS::Lambda::Function",
 		},
 		{
 			name: "in Lambda",
 			env:  []map[string]string{envSettings, lambda},
-			opts: []emf.LoggerOption{emf.WithEnvSettings()},
 
 			namespaces:  []string{"env-namespace"},
 			serviceName: "env-service", serviceType: "env-type",
@@ -80,14 +79,12 @@ func TestEnvSettings(t *testing.T) {
 		{
 			name: "only the service name",
 			env:  []map[string]string{{"AWS_EMF_SERVICE_NAME": "env-service"}, lambda},
-			opts: []emf.LoggerOption{emf.WithEnvSettings()},
 
 			serviceName: "env-service", serviceType: "AWS::Lambda::Function",
 		},
 		{
 			name: "outside Lambda, there are no default dimensions to replace",
 			env:  []map[string]string{envSettings},
-			opts: []emf.LoggerOption{emf.WithEnvSettings()},
 
 			namespaces: []string{"env-namespace"},
 			logGroup:   "env-group", logStream: "env-stream",
@@ -95,7 +92,7 @@ func TestEnvSettings(t *testing.T) {
 		{
 			name: "without dimensions",
 			env:  []map[string]string{envSettings, lambda},
-			opts: []emf.LoggerOption{emf.WithEnvSettings(), emf.WithoutDimensions()},
+			opts: []emf.LoggerOption{emf.WithoutDimensions()},
 
 			namespaces: []string{"env-namespace"},
 			logGroup:   "env-group", logStream: "env-stream",
@@ -103,7 +100,7 @@ func TestEnvSettings(t *testing.T) {
 		{
 			name: "code wins",
 			env:  []map[string]string{envSettings, lambda},
-			opts: []emf.LoggerOption{emf.WithEnvSettings(), emf.WithLogGroup("code-group")},
+			opts: []emf.LoggerOption{emf.WithLogGroup("code-group")},
 			given: func(l *emf.Logger) {
 				l.Namespace("code-namespace").Dimension("ServiceName", "code-service")
 			},
@@ -113,17 +110,9 @@ func TestEnvSettings(t *testing.T) {
 			logGroup: "code-group", logStream: "env-stream",
 		},
 		{
-			name: "code wins, options in the other order",
-			env:  []map[string]string{envSettings},
-			opts: []emf.LoggerOption{emf.WithLogGroup("code-group"), emf.WithEnvSettings()},
-
-			namespaces: []string{"env-namespace"},
-			logGroup:   "code-group", logStream: "env-stream",
-		},
-		{
 			name: "code can leave out the log group",
 			env:  []map[string]string{envSettings},
-			opts: []emf.LoggerOption{emf.WithLogGroup(""), emf.WithEnvSettings()},
+			opts: []emf.LoggerOption{emf.WithLogGroup("")},
 
 			namespaces: []string{"env-namespace"},
 			logStream:  "env-stream",
@@ -131,7 +120,6 @@ func TestEnvSettings(t *testing.T) {
 		{
 			name: "contexts",
 			env:  []map[string]string{envSettings},
-			opts: []emf.LoggerOption{emf.WithEnvSettings()},
 			given: func(l *emf.Logger) {
 				l.NewContext().Metric("a", 1)
 				l.NewContext().Namespace("code-namespace").Metric("b", 1)
@@ -197,7 +185,7 @@ func TestEnvSettingsAfterFlush(t *testing.T) {
 	}
 	t.Setenv("AWS_LAMBDA_FUNCTION_NAME", "fn")
 	var buf bytes.Buffer
-	l := emf.New(emf.WithWriter(&buf), emf.WithEnvSettings())
+	l := emf.New(emf.WithWriter(&buf))
 	l.Metric("Requests", 1).Flush()
 	first := buf.String()
 
@@ -237,7 +225,7 @@ func TestEnvSettingsInvalid(t *testing.T) {
 	var buf bytes.Buffer
 	var errs []error
 	var l *emf.Logger
-	l = emf.New(emf.WithWriter(&buf), emf.WithEnvSettings(), emf.WithErrorHandler(func(err error) {
+	l = emf.New(emf.WithWriter(&buf), emf.WithErrorHandler(func(err error) {
 		errs = append(errs, err)
 		l.Property("handled", "yes")
 	}))
