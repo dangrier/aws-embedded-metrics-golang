@@ -13,8 +13,8 @@ body:
     id: version
     attributes:
       label: Library version
-      description: Run `go list -m github.com/dangrier/aws-embedded-metrics-golang`.
-      placeholder: v1.3.1
+      description: Run `go list -m github.com/dangrier/aws-embedded-metrics-golang/v2`, or without `/v2` for v1.
+      placeholder: v2.0.0
     validations:
       required: true
 

@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 var allUnits = []emf.MetricUnit{
@@ -254,8 +254,8 @@ func FuzzSpecCompliance(f *testing.F) {
 	// A property key that matches _aws without regard to case.
 	f.Add("0", "0", "0", "0", "0", 59, "0", 1.0, "0", "_awS", uint8(4), uint8('c'))
 
-	// The Lambda default dimensions are used unless mode%3 is 0, and merged
-	// into each dimension set if it is 2. mode/3%5 picks how dimensions are
+	// The Lambda default dimensions are used unless mode%3 is 0, as a set of
+	// their own if it is 1, and merged into each dimension set if it is 2. mode/3%5 picks how dimensions are
 	// reset or replaced before the line is written. mode/15%4 picks how the
 	// line is written: with Log, Flush, Flush after SetTimestamp, or Flush
 	// with WithResetDimensionsOnFlush. Every Flush is followed by a second
@@ -273,8 +273,8 @@ func FuzzSpecCompliance(f *testing.F) {
 		switch mode % 3 {
 		case 0:
 			loggerOpts = append(loggerOpts, emf.WithoutDimensions())
-		case 2:
-			loggerOpts = append(loggerOpts, emf.WithMergedDefaultDimensions())
+		case 1:
+			loggerOpts = append(loggerOpts, emf.WithSeparateDefaultDimensions())
 		}
 		const (
 			writeLog = iota
@@ -1253,14 +1253,14 @@ func TestDisagreeingContextsRandom(t *testing.T) {
 	t.Run("merged Lambda defaults", func(t *testing.T) {
 		t.Setenv("AWS_LAMBDA_FUNCTION_NAME", "fn")
 		defaults := map[string]string{"ServiceName": "fn", "ServiceType": "AWS::Lambda::Function"}
-		testDisagreeingContextsRandom(t, defaults, emf.WithMergedDefaultDimensions())
+		testDisagreeingContextsRandom(t, defaults)
 	})
 }
 
-// testDisagreeingContextsRandom runs TestDisagreeingContextsRandom with a
-// logger option. Every context starts with the defaults, which must be
+// testDisagreeingContextsRandom runs TestDisagreeingContextsRandom with
+// logger options. Every context starts with the defaults, which must be
 // merged into the start of every dimension set and be on every line.
-func testDisagreeingContextsRandom(t *testing.T, defaults map[string]string, opt emf.LoggerOption) {
+func testDisagreeingContextsRandom(t *testing.T, defaults map[string]string, opts ...emf.LoggerOption) {
 	type context struct {
 		dimension func(key, value string)
 		put       func(name string, value float64)
@@ -1271,7 +1271,7 @@ func testDisagreeingContextsRandom(t *testing.T, defaults map[string]string, opt
 	for seed := range 500 {
 		r := rand.New(rand.NewPCG(uint64(seed), 0))
 		var buf bytes.Buffer
-		logger := emf.New(emf.WithWriter(&buf), opt).Namespace("c0")
+		logger := emf.New(append(opts, emf.WithWriter(&buf))...).Namespace("c0")
 		contexts := []*context{{
 			dimension: func(k, v string) { logger.Dimension(k, v) },
 			put:       func(n string, v float64) { logger.Put(n, v) },
@@ -1376,13 +1376,13 @@ func TestMergedDefaultsLimit(t *testing.T) {
 		dims     []emf.Dimension
 		reported bool
 	}{
-		{name: "28 keys merged", lambda: true, opts: []emf.LoggerOption{emf.WithMergedDefaultDimensions()}, dims: keys(28)},
-		{name: "29 keys merged", lambda: true, opts: []emf.LoggerOption{emf.WithMergedDefaultDimensions()}, dims: keys(29), reported: true},
-		{name: "29 keys and ServiceName merged", lambda: true, opts: []emf.LoggerOption{emf.WithMergedDefaultDimensions()}, dims: keys(28, "ServiceName")},
-		{name: "28 keys and both defaults merged", lambda: true, opts: []emf.LoggerOption{emf.WithMergedDefaultDimensions()}, dims: keys(28, "ServiceType", "ServiceName")},
-		{name: "30 keys not merged", lambda: true, dims: keys(30)},
-		{name: "30 keys merged outside Lambda", opts: []emf.LoggerOption{emf.WithMergedDefaultDimensions()}, dims: keys(30)},
-		{name: "30 keys merged without dimensions", lambda: true, opts: []emf.LoggerOption{emf.WithMergedDefaultDimensions(), emf.WithoutDimensions()}, dims: keys(30)},
+		{name: "28 keys merged", lambda: true, dims: keys(28)},
+		{name: "29 keys merged", lambda: true, dims: keys(29), reported: true},
+		{name: "29 keys and ServiceName merged", lambda: true, dims: keys(28, "ServiceName")},
+		{name: "28 keys and both defaults merged", lambda: true, dims: keys(28, "ServiceType", "ServiceName")},
+		{name: "30 keys not merged", lambda: true, opts: []emf.LoggerOption{emf.WithSeparateDefaultDimensions()}, dims: keys(30)},
+		{name: "30 keys merged outside Lambda", dims: keys(30)},
+		{name: "30 keys merged without dimensions", lambda: true, opts: []emf.LoggerOption{emf.WithoutDimensions()}, dims: keys(30)},
 	}
 
 	for _, tc := range tcs {
@@ -1440,7 +1440,7 @@ func TestMergedDefaultsAreDimensions(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var buf bytes.Buffer
 			var errs []error
-			logger := emf.New(emf.WithWriter(&buf), emf.WithMergedDefaultDimensions(), emf.WithErrorHandler(func(err error) {
+			logger := emf.New(emf.WithWriter(&buf), emf.WithErrorHandler(func(err error) {
 				errs = append(errs, err)
 			}))
 			given(logger)
@@ -1462,8 +1462,8 @@ func TestMergedDefaultsAreDimensions(t *testing.T) {
 // in between, so their dimensions agree with the logger's properties.
 func TestLambdaEnvReadByNew(t *testing.T) {
 	opts := map[string][]emf.LoggerOption{
-		"separate set": nil,
-		"merged":       {emf.WithMergedDefaultDimensions()},
+		"separate set": {emf.WithSeparateDefaultDimensions()},
+		"merged":       nil,
 	}
 	for name, opt := range opts {
 		t.Run(name+", set after New", func(t *testing.T) {

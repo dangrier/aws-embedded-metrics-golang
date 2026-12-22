@@ -1,6 +1,6 @@
 # aws-embedded-metrics-golang
 
-[![Go Reference](https://pkg.go.dev/badge/github.com/dangrier/aws-embedded-metrics-golang/emf.svg)](https://pkg.go.dev/github.com/dangrier/aws-embedded-metrics-golang/emf)
+[![Go Reference](https://pkg.go.dev/badge/github.com/dangrier/aws-embedded-metrics-golang/v2/emf.svg)](https://pkg.go.dev/github.com/dangrier/aws-embedded-metrics-golang/v2/emf)
 [![ci](https://github.com/dangrier/aws-embedded-metrics-golang/actions/workflows/ci.yml/badge.svg)](https://github.com/dangrier/aws-embedded-metrics-golang/actions/workflows/ci.yml)
 [![security](https://github.com/dangrier/aws-embedded-metrics-golang/actions/workflows/security.yml/badge.svg)](https://github.com/dangrier/aws-embedded-metrics-golang/actions/workflows/security.yml)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/dangrier/aws-embedded-metrics-golang/badge)](https://scorecard.dev/viewer/?uri=github.com/dangrier/aws-embedded-metrics-golang)
@@ -17,8 +17,9 @@ code, and nothing to mock in tests.
 - Bad input is skipped and reported, instead of silently breaking the whole log line
 - Safe to use from several goroutines at once
 - Reuse one logger for each unit of work with `Flush`
-- Lambda dimensions and properties added for you, and EC2 and ECS ones as an option
-- Writes to stdout, or straight to the CloudWatch agent
+- Lambda, EC2 and ECS dimensions and properties added for you
+- The same defaults and `AWS_EMF_*` settings as the official AWS libraries
+- Writes to stdout in Lambda, and straight to the CloudWatch agent elsewhere
 - The library itself only uses the standard library
 
 Forked from [prozz/aws-embedded-metrics-golang](https://github.com/prozz/aws-embedded-metrics-golang).
@@ -28,13 +29,15 @@ Forked from [prozz/aws-embedded-metrics-golang](https://github.com/prozz/aws-emb
 Requires Go 1.27 or newer.
 
 ```shell
-go get github.com/dangrier/aws-embedded-metrics-golang
+go get github.com/dangrier/aws-embedded-metrics-golang/v2
 ```
+
+Coming from v1? See [Upgrading from v1](#upgrading-from-v1).
 
 ## Usage
 
 ```go
-import "github.com/dangrier/aws-embedded-metrics-golang/emf"
+import "github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 
 emf.New().
 	Namespace("shop").
@@ -43,17 +46,19 @@ emf.New().
 	Log()
 ```
 
-This writes one line to stdout:
+This writes one line:
 
 ```json
 {"OrderTotal":120,"Service":"checkout","_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"shop","Dimensions":[["Service"]],"Metrics":[{"Name":"OrderTotal","Unit":"Count"}]}]}}
 ```
 
-In Lambda, stdout already goes to CloudWatch Logs. Elsewhere, send the lines to the
-[CloudWatch agent](#cloudwatch-agent), or use a log shipper that reads stdout.
+In Lambda, it goes to stdout, which Lambda sends to CloudWatch Logs. Elsewhere, it goes to the
+[CloudWatch agent](#cloudwatch-agent). To see the lines on your own computer, set
+`AWS_EMF_ENVIRONMENT=Local`, which writes them to stdout. If a log shipper reads your program's stdout,
+use `emf.WithWriter(os.Stdout)`.
 
 There are runnable examples in the
-[package docs](https://pkg.go.dev/github.com/dangrier/aws-embedded-metrics-golang/emf#pkg-examples).
+[package docs](https://pkg.go.dev/github.com/dangrier/aws-embedded-metrics-golang/v2/emf#pkg-examples).
 
 ### Metrics
 
@@ -76,7 +81,7 @@ logger.Put("QueueDepth", 42, emf.Unit(emf.Count), emf.HighResolution())
 logger.PutValues("Latency", []float64{12.5, 8.1, 30.2}, emf.Unit(emf.Milliseconds))
 ```
 
-Every [CloudWatch unit](https://pkg.go.dev/github.com/dangrier/aws-embedded-metrics-golang/emf#MetricUnit)
+Every [CloudWatch unit](https://pkg.go.dev/github.com/dangrier/aws-embedded-metrics-golang/v2/emf#MetricUnit)
 has a constant, like `emf.Seconds`, `emf.Bytes`, `emf.Percent` and `emf.CountSecond`.
 
 ### Lists of values
@@ -120,7 +125,7 @@ A key repeated within one set is written once, with the last value. Repeats are 
 a context, since each context is a separate directive with its own namespace.
 
 To replace or remove dimensions, use `SetDimensions` or `ResetDimensions`, on the logger or on a
-context. `useDefault` says whether the context keeps the [Lambda default dimensions](#lambda-defaults),
+context. `useDefault` says whether the context keeps the [default dimensions](#lambda-defaults),
 as in the official AWS libraries:
 
 ```go
@@ -142,8 +147,8 @@ writes either the old dimensions or the new ones.
 
 Once a dimension is removed, a metric or property may use its name, unless another context still has
 that dimension. A property the dimension had replaced is written again. `ServiceName` and
-`ServiceType` stay reserved while the logger has the Lambda defaults (in Lambda, without
-`WithoutDimensions()`), even after a context drops them, so the defaults can be written again. Contexts that were written on separate lines because they disagreed on a value
+`ServiceType` (and `LogGroup` on EC2 and ECS) stay reserved while the logger has the default dimensions,
+even after a context drops them, so the defaults can be written again. Contexts that were written on separate lines because they disagreed on a value
 share a line again once that value is removed.
 
 ### Properties
@@ -171,7 +176,7 @@ doesn't:
 
 ```
 fields @timestamp, requestId, statusCode
-| filter statusCode >= 500
+| filter statusCode >= 500 |
 ```
 
 The value is encoded with `encoding/json` when `PropertyValue` is called, so its rules apply: struct
@@ -356,17 +361,19 @@ is written, not when it is set.
 
 ## Options
 
+These show what each option does. No logger needs them all:
+
 ```go
 emf.New(
-	emf.WithWriter(os.Stderr),                     // write somewhere other than stdout
+	emf.WithWriter(os.Stdout),                     // write to stdout everywhere, or to any io.Writer
+	emf.WithAgentWriter(),                         // write to the CloudWatch agent, in Lambda too
 	emf.WithTimestamp(time.Now().Add(-time.Hour)), // record metrics for another time (not with Flush)
 	emf.WithResetDimensionsOnFlush(),              // drop your dimensions after each Flush
-	emf.WithoutDimensions(),                       // leave out the Lambda dimensions and properties
-	emf.WithMergedDefaultDimensions(),             // add the Lambda dimensions to each of your sets
-	emf.WithAgentWriter(),                         // write to the CloudWatch agent instead
 	emf.WithLogGroup("my-logs"),                   // log group for the CloudWatch agent
-	emf.WithEnvSettings(),                         // read the AWS_EMF_* settings
-	emf.WithEnvironmentDetection(),                // add dimensions and properties on EC2 and ECS
+	emf.WithoutDimensions(),                       // leave out the default dimensions and properties
+	emf.WithSeparateDefaultDimensions(),           // write the default dimensions as their own set
+	emf.WithoutEnvSettings(),                      // don't read the AWS_EMF_* settings
+	emf.WithoutEnvironmentDetection(),             // add nothing on EC2 and ECS
 	emf.WithErrorHandler(func(err error) {         // hear about skipped input and write errors
 		log.Println(err)
 	}),
@@ -375,51 +382,46 @@ emf.New(
 
 ### Lambda defaults
 
-When `AWS_LAMBDA_FUNCTION_NAME` is set, each logger adds:
+In Lambda (when `AWS_LAMBDA_FUNCTION_NAME` is set), each logger adds:
 
-- a dimension set of `ServiceName` (the function name) and `ServiceType` (`AWS::Lambda::Function`)
+- the dimensions `ServiceName` (the function name) and `ServiceType` (`AWS::Lambda::Function`)
 - `executionEnvironment`, `memorySize`, `functionVersion` and `logStreamId` properties
 
-Use `WithoutDimensions()` to leave these out. To keep the properties but drop the dimension set for
-one context, use `SetDimensions(false, ...)` with the sets that context should have, or
-`ResetDimensions(false)`, which also removes the dimensions you added to it. If X-Ray sampled the
-request, the trace ID is also added as a `traceId` property. The environment is read once, by `New`,
-and contexts made later with `NewContext` use the same values, except that each `Flush()` reads the
-trace ID again, since Lambda sets it for each invocation.
-
-By default, `ServiceName` and `ServiceType` are written as a set of their own, alongside yours. So
-once you add a dimension, each metric is published twice: once per function, and once for your
-dimension across all functions.
-
-```json
-"Dimensions":[["ServiceName","ServiceType"],["Service"]]
-```
-
-`WithMergedDefaultDimensions()` adds them to each of your sets instead, as the official AWS
-libraries do:
+The dimensions are added to each of your dimension sets, as in the official AWS libraries, so each
+metric is published once per set of yours:
 
 ```go
-emf.New(emf.WithMergedDefaultDimensions()).Dimension("Service", "checkout").Metric("Orders", 1).Log()
+emf.New().Dimension("Service", "checkout").Metric("Orders", 1).Log()
 ```
 
 ```json
 "Dimensions":[["ServiceName","ServiceType","Service"]]
 ```
 
-Each metric is no longer published for the default set on its own, which usually saves one custom
-metric per name. A context with no sets of its own still gets `["ServiceName","ServiceType"]`. If
-merging makes two sets the same, such as a set you added with `ServiceName` in it, the set is
-written once. The 30-key limit counts the merged set, so a set can have at most 28 keys besides
-`ServiceName` and `ServiceType`. A set with more is skipped and reported. The option does nothing
-outside Lambda, or with `WithoutDimensions()`.
+A context with no sets of its own gets `["ServiceName","ServiceType"]`. If two sets end up the same,
+such as when you add one with `ServiceName` in it, the set is written once. The 30-key limit counts
+the whole set, so a set can have at most 28 keys besides `ServiceName` and `ServiceType`. A set with
+more is skipped and reported.
 
-Turning it on for existing code moves each Lambda metric to the combined series. The old series stop
-getting data, so update any dashboards and alarms that use them.
+`WithSeparateDefaultDimensions()` writes them as a set of their own instead, as v1 did. Each metric is
+then also published for the function as a whole, across all your dimensions, which usually costs one
+more custom metric per name:
+
+```json
+"Dimensions":[["ServiceName","ServiceType"],["Service"]]
+```
+
+Use `WithoutDimensions()` to leave out the dimensions and properties. To keep the properties but drop
+the dimensions for one context, use `SetDimensions(false, ...)` with the sets that context should
+have, or `ResetDimensions(false)`, which also removes the dimensions you added to it. If X-Ray sampled
+the request, the trace ID is also added as a `traceId` property. The environment is read once, by
+`New`, and contexts made later with `NewContext` use the same values, except that each `Flush()` reads
+the trace ID again, since Lambda sets it for each invocation.
 
 ### EC2 and ECS defaults
 
-`WithEnvironmentDetection()` adds default dimensions and properties on EC2 and ECS too, as the
-official AWS libraries do. Nothing changes in Lambda.
+Default dimensions and properties are added on EC2 and ECS too, as in the official AWS libraries.
+`WithoutEnvironmentDetection()` leaves them out.
 
 |               | ECS                                                                    | EC2                                                                      |
 |---------------|------------------------------------------------------------------------|--------------------------------------------------------------------------|
@@ -428,19 +430,13 @@ official AWS libraries do. Nothing changes in Lambda.
 | `ServiceType` | `AWS::ECS::Container`                                                  | `AWS::EC2::Instance`                                                     |
 | Properties    | `containerId`, `createdAt`, `startedAt`, `image`, `cluster`, `taskArn` | `imageId`, `instanceId`, `instanceType`, `privateIp`, `availabilityZone` |
 
-These work like the Lambda dimensions above: they are a set of their own unless you use
-`WithMergedDefaultDimensions()`, and `SetDimensions`, `ResetDimensions` and `WithoutDimensions()` can
-drop them. With `LogGroup` merged in, a set can have at most 27 other keys. If you don't set a log
-group, lines for the CloudWatch agent also use the one in `LogGroup`.
+These work like the Lambda dimensions above: they are added to each of your sets, unless you use
+`WithSeparateDefaultDimensions()`, and `SetDimensions`, `ResetDimensions` and `WithoutDimensions()` can
+drop them. With `LogGroup`, a set can have at most 27 other keys. If you don't set a log group, lines
+for the CloudWatch agent also use the one in `LogGroup`.
 
-Set `AWS_EMF_SERVICE_NAME` and turn on `WithEnvSettings()` too. Otherwise every service on EC2 is
-called `Unknown`, and on ECS each new image tag starts new series:
-
-```go
-emf.New(emf.WithEnvironmentDetection(), emf.WithEnvSettings(), emf.WithAgentWriter())
-```
-
-Turning it on adds dimension sets, so there are more series to pay for, and the lines are longer.
+**Set `AWS_EMF_SERVICE_NAME`.** Otherwise every service on EC2 is called `Unknown`, and on ECS each new
+image tag starts new series.
 
 **How it detects.** Lambda and ECS set environment variables. Anything else is EC2 if the instance
 metadata service answers, and otherwise nothing is added. The metadata is read once for each process,
@@ -448,13 +444,15 @@ in the background, starting with the first `New()`, which doesn't wait. Only the
 `Flush()` can wait for it, for at most a second. Outside AWS, that wait can be the full second. The
 result is kept for the life of the process, so if the metadata can't be read, it isn't tried again.
 
-**Choosing the environment.** Set `AWS_EMF_ENVIRONMENT` to skip the detection:
+**Choosing the environment.** Set `AWS_EMF_ENVIRONMENT` to skip the detection. Use `Local` on your own
+computer and in tests:
 
-| Value            | What it does                                 |
-|------------------|----------------------------------------------|
-| `Lambda`         | Adds the [Lambda defaults](#lambda-defaults) |
-| `ECS`, `EC2`     | Adds the defaults above                      |
-| `Agent`, `Local` | Adds nothing, and reads no metadata          |
+| Value        | Default dimensions and properties       | Writes to            |
+|--------------|-----------------------------------------|----------------------|
+| `Lambda`     | The [Lambda defaults](#lambda-defaults) | stdout               |
+| `ECS`, `EC2` | The ones above                          | The CloudWatch agent |
+| `Agent`      | None, and reads no metadata             | The CloudWatch agent |
+| `Local`      | None, and reads no metadata             | stdout               |
 
 `AWS_EC2_METADATA_DISABLED=true`, which the AWS SDKs read, also stops the calls to the EC2 metadata
 service.
@@ -464,18 +462,17 @@ even where the detection finds nothing, so a name that works on your computer al
 `AWS_EMF_ENVIRONMENT` set to `Agent` or `Local`, or `AWS_EC2_METADATA_DISABLED`, turns that off.
 
 **FireLens.** On ECS with FireLens, the log router picks the log group, so there is no `LogGroup`
-dimension. `WithAgentWriter()` then sends lines to the router, on port 25888 of `FLUENT_HOST`, unless
-`AWS_EMF_AGENT_ENDPOINT` is set. The router needs a TCP input on that port.
+dimension. Lines go to the router, on port 25888 of `FLUENT_HOST`, unless `AWS_EMF_AGENT_ENDPOINT` is set. The router needs a TCP input on that port.
 
 ### CloudWatch agent
 
-Outside Lambda, `WithAgentWriter()` sends lines to the
+Outside Lambda, lines go to the
 [CloudWatch agent](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format_Generation_CloudWatch_Agent.html)
-instead of stdout, as the official AWS libraries do:
+instead of stdout, as in the official AWS libraries, unless `AWS_EMF_ENVIRONMENT` is `Local` or you use
+`WithWriter`:
 
 ```go
 emf.New(
-	emf.WithAgentWriter(),
 	emf.WithLogGroup("my-logs"),
 	emf.WithErrorHandler(func(err error) { log.Println(err) }),
 ).Metric("Orders", 1).Log()
@@ -496,8 +493,8 @@ defer agent.Close()
 logger := emf.New(emf.WithWriter(agent), emf.WithLogGroup("my-logs"))
 ```
 
-Lines no longer go to stdout, so anything that reads them there, such as a log shipper, the ECS
-`awslogs` driver or a test, stops seeing them.
+Nothing goes to stdout, so anything that reads it, such as a log shipper, the ECS `awslogs` driver or a
+test, doesn't see the lines. For those, use `emf.WithWriter(os.Stdout)`.
 
 - **Reconnecting:** if the connection breaks, such as when the agent restarts, the next write
   connects again and sends its line on the new connection.
@@ -512,8 +509,8 @@ Lines no longer go to stdout, so anything that reads them there, such as a log s
 
 ### Settings from the environment
 
-The official AWS libraries are configured with `AWS_EMF_*` environment variables. `WithEnvSettings()`
-reads the same ones, so services in different languages can share their settings:
+The official AWS libraries are configured with `AWS_EMF_*` environment variables. This library reads
+the same ones, so services in different languages can share their settings:
 
 | Variable                  | What it sets                                 | Set in code with          |
 |---------------------------|----------------------------------------------|---------------------------|
@@ -523,19 +520,15 @@ reads the same ones, so services in different languages can share their settings
 | `AWS_EMF_LOG_GROUP_NAME`  | Log group for the CloudWatch agent           | `WithLogGroup`            |
 | `AWS_EMF_LOG_STREAM_NAME` | Log stream for the CloudWatch agent          | -                         |
 
-```go
-emf.New(emf.WithEnvSettings()).Metric("Orders", 1).Log() // namespace from AWS_EMF_NAMESPACE
-```
-
 Values set in code win. The variables only replace defaults, so the service name and type do nothing
-when there are no default dimensions to change: outside Lambda (or EC2 and ECS, with
-[`WithEnvironmentDetection()`](#ec2-and-ecs-defaults)), or with `WithoutDimensions()`. An
+when there are no default dimensions to change: outside Lambda, EC2 and ECS, or with
+`WithoutDimensions()`. An
 empty variable is the same as one that isn't set, and one CloudWatch wouldn't accept is skipped and
 reported to the error handler the first time the logger is used.
 
-Before turning it on, check whether these variables are already set where your code runs, for
-example for a Node.js or Python service. If they are, your metrics move to a new namespace or new
-`ServiceName` series, and dashboards and alarms on the old ones stop getting data.
+`WithoutEnvSettings()` stops the library reading these five. `AWS_EMF_ENVIRONMENT` (see
+[EC2 and ECS defaults](#ec2-and-ecs-defaults)) and `AWS_EMF_AGENT_ENDPOINT` (see
+[CloudWatch agent](#cloudwatch-agent)) are still read.
 
 ## Spec compliance and errors
 
@@ -574,6 +567,55 @@ are also written on separate lines, and each of those is split the same way. Eve
 same timestamp and properties, and each metric keeps its own namespace, dimensions and dimension
 values. If your code reads the output (in tests, for example), expect one or more lines per `Log()`
 or `Flush()`.
+
+## Upgrading from v1
+
+v2 has the defaults of the official AWS libraries, so code that worked in v1 may write different
+metrics, or write them somewhere else.
+
+**1. Change the import path:**
+
+```shell
+go get github.com/dangrier/aws-embedded-metrics-golang/v2
+```
+
+```go
+import "github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
+```
+
+**2. Check what changes for you:**
+
+| What                                                   | v1                 | v2                                | To keep v1's behaviour            |
+|--------------------------------------------------------|--------------------|-----------------------------------|-----------------------------------|
+| [Lambda default dimensions](#lambda-defaults)          | A set of their own | Added to each of your sets        | `WithSeparateDefaultDimensions()` |
+| [Lines outside Lambda](#cloudwatch-agent)              | stdout             | The CloudWatch agent              | `WithWriter(os.Stdout)`           |
+| [EC2 and ECS](#ec2-and-ecs-defaults)                   | Nothing added      | Default dimensions and properties | `WithoutEnvironmentDetection()`   |
+| [`AWS_EMF_*` settings](#settings-from-the-environment) | Not read           | Read                              | `WithoutEnvSettings()`            |
+
+- **Dashboards and alarms:** changed dimensions or namespaces mean new series. The old ones stop getting
+  data, so update anything that uses them.
+- **Outside Lambda:** if no CloudWatch agent is running, the metrics are lost. Run one, or use
+  `WithWriter(os.Stdout)` if something reads your program's stdout. Use `WithErrorHandler` to find out
+  about lines that can't be sent.
+- **On your own computer and in tests:** set `AWS_EMF_ENVIRONMENT=Local` to keep writing to stdout.
+  Otherwise the first `Log()` may also wait up to a second while the library checks for EC2.
+- **Reserved names:** a metric or property called `LogGroup`, `ServiceName` or `ServiceType` is now
+  skipped and reported outside Lambda too. See [EC2 and ECS defaults](#ec2-and-ecs-defaults).
+
+**3. Remove options that are now the default:** `WithMergedDefaultDimensions()`, `WithEnvSettings()` and
+`WithEnvironmentDetection()` no longer exist. Delete them. `WithAgentWriter()` still works, but is only
+needed in Lambda.
+
+To upgrade without changing any defaults, and then take the changes one at a time, start with:
+
+```go
+emf.New(
+	emf.WithWriter(os.Stdout),
+	emf.WithSeparateDefaultDimensions(),
+	emf.WithoutEnvSettings(),
+	emf.WithoutEnvironmentDetection(),
+)
+```
 
 ## Concurrency
 

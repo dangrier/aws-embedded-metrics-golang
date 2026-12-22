@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 const agentWait = 5 * time.Second

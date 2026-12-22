@@ -10,6 +10,10 @@ import (
 )
 
 func TestNew(t *testing.T) {
+	agent, err := sharedAgentWriter(defaultAgentEndpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tcs := []struct {
 		name     string
 		opts     []LoggerOption
@@ -18,7 +22,7 @@ func TestNew(t *testing.T) {
 		{
 			name: "default",
 			expected: &Logger{
-				out:       os.Stdout,
+				out:       agent,
 				timestamp: time.Now().UnixMilli(),
 			},
 		},
@@ -39,20 +43,20 @@ func TestNew(t *testing.T) {
 				WithoutDimensions(),
 			},
 			expected: &Logger{
-				out:               os.Stdout,
+				out:               agent,
 				timestamp:         time.Now().UnixMilli(),
 				withoutDimensions: true,
 			},
 		},
 		{
-			name: "with merged default dimensions",
+			name: "with separate default dimensions",
 			opts: []LoggerOption{
-				WithMergedDefaultDimensions(),
+				WithSeparateDefaultDimensions(),
 			},
 			expected: &Logger{
-				out:           os.Stdout,
-				timestamp:     time.Now().UnixMilli(),
-				mergeDefaults: true,
+				out:              agent,
+				timestamp:        time.Now().UnixMilli(),
+				separateDefaults: true,
 			},
 		},
 		{
@@ -61,7 +65,7 @@ func TestNew(t *testing.T) {
 				WithLogGroup("my-logs"),
 			},
 			expected: &Logger{
-				out:          os.Stdout,
+				out:          agent,
 				timestamp:    time.Now().UnixMilli(),
 				logGroupName: "my-logs",
 			},
@@ -81,7 +85,7 @@ func TestNew(t *testing.T) {
 
 // loggersEqual returns a non-nil error if the loggers do not match.
 // It checks the fields set by LoggerOptions: writer, timestamp,
-// withoutDimensions, mergeDefaults and log group.
+// withoutDimensions, separateDefaults and log group.
 func loggersEqual(actual, expected *Logger) error {
 	if actual.out != expected.out {
 		return fmt.Errorf("output does not match")
@@ -91,8 +95,8 @@ func loggersEqual(actual, expected *Logger) error {
 		return fmt.Errorf("withoutDimensions is %v, expected %v", actual.withoutDimensions, expected.withoutDimensions)
 	}
 
-	if actual.mergeDefaults != expected.mergeDefaults {
-		return fmt.Errorf("mergeDefaults is %v, expected %v", actual.mergeDefaults, expected.mergeDefaults)
+	if actual.separateDefaults != expected.separateDefaults {
+		return fmt.Errorf("separateDefaults is %v, expected %v", actual.separateDefaults, expected.separateDefaults)
 	}
 
 	if actual.logGroupName != expected.logGroupName {
@@ -127,8 +131,8 @@ func TestResetOwnDimensions(t *testing.T) {
 			t.Setenv("AWS_LAMBDA_FUNCTION_NAME", "fn")
 			var buf bytes.Buffer
 			opts := []LoggerOption{WithWriter(&buf)}
-			if merged {
-				opts = append(opts, WithMergedDefaultDimensions())
+			if !merged {
+				opts = append(opts, WithSeparateDefaultDimensions())
 			}
 			l := New(opts...)
 			l.Dimension("Region", "au")

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 // failingMarshaler is a json.Marshaler that always fails.

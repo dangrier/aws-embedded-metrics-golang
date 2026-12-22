@@ -5,7 +5,7 @@ import (
 	"io"
 	"testing"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 // BenchmarkTypicalEvent builds and logs a typical event: a namespace, two
@@ -136,8 +136,8 @@ var lambdaModes = []struct {
 	name string
 	opts []emf.LoggerOption
 }{
-	{"separate", nil},
-	{"merged", []emf.LoggerOption{emf.WithMergedDefaultDimensions()}},
+	{"separate", []emf.LoggerOption{emf.WithSeparateDefaultDimensions()}},
+	{"merged", nil},
 }
 
 // BenchmarkLambdaEvent builds and logs a typical event in Lambda, with the

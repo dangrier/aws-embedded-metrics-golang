@@ -29,7 +29,8 @@ const (
 )
 
 // AgentWriter sends log lines to the CloudWatch agent over TCP or UDP. Pass
-// one to WithWriter, or use WithAgentWriter. It is safe to use from several
+// one to WithWriter to give the address in code. New makes one itself where it
+// is the default (see WithAgentWriter). It is safe to use from several
 // goroutines at once, so share one between loggers instead of making one for
 // each, which would open a connection for each.
 //
@@ -116,8 +117,10 @@ func parseAgentEndpoint(endpoint string) (network, address string, err error) {
 	return u.Scheme, net.JoinHostPort(u.Hostname(), u.Port()), nil
 }
 
-// WithAgentWriter sends lines to the CloudWatch agent instead of stdout, as
-// the official AWS libraries do outside Lambda. The agent's address is read
+// WithAgentWriter sends lines to the CloudWatch agent. This is the default
+// outside Lambda, as in the official AWS libraries, unless
+// AWS_EMF_ENVIRONMENT is Local. The option does the same everywhere, and
+// replaces an earlier WithWriter. The agent's address is read
 // from AWS_EMF_AGENT_ENDPOINT by New, and is tcp://127.0.0.1:25888 if that
 // isn't set. If the variable isn't valid, the default is used, and the
 // variable is reported to the error handler the first time the logger is
@@ -138,7 +141,7 @@ func WithAgentWriter() LoggerOption {
 	}
 }
 
-// sharedAgentWriters holds the writers of WithAgentWriter, by endpoint.
+// sharedAgentWriters holds the writers New makes, by endpoint.
 var sharedAgentWriters sync.Map // string to *AgentWriter
 
 // sharedAgentWriter returns the writer that loggers with the given endpoint
