@@ -25,10 +25,42 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Code scanning only reports scanned files for its own tools, such as
+      # CodeQL, so the inventory Grype checks is kept as an SBOM artifact
+      # and listed in the run summary instead.
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        id: sbom
+        with:
+          path: .
+          format: spdx-json
+          output-file: sbom.spdx.json
+          artifact-name: sbom.spdx.json
+      - name: Summarise scanned inventory
+        env:
+          SBOM: sbom.spdx.json
+        run: |
+          {
+            echo '### Files scanned'
+            echo
+            jq -r '[.files[]?.fileName] | sort | .[] | "- `\(.)`"' "$SBOM"
+            echo
+            echo '### Packages found'
+            echo
+            echo '| Package | Version | Found in |'
+            echo '| --- | --- | --- |'
+            jq -r '
+              [ .packages[]
+                | select(.externalRefs)
+                | { name, version: (.versionInfo // ""),
+                    file: ((.sourceInfo // "") | sub("^acquired package info from [^:]*: /"; "")) } ]
+              | group_by([.name, .version])[]
+              | "| `\(.[0].name)` | `\(.[0].version)` | \([.[].file] | unique | map("`\(.)`") | join(", ")) |"
+            ' "$SBOM"
+          } >> "$GITHUB_STEP_SUMMARY"
       - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         id: scan
         with:
-          path: .
+          sbom: sbom.spdx.json
           fail-build: true
           severity-cutoff: medium
           output-format: sarif
@@ -39,7 +71,31 @@ jobs:
 
   govulncheck:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # Uses latest stable Go, so standard library findings reflect
       # current Go rather than the go.mod minimum.
       - uses: golang/govulncheck-action@032d45514ae346b1db93c04b0c90b841c370344f # v1.1.0
+        with:
+          repo-checkout: false
+          output-format: sarif
+          output-file: govulncheck.sarif
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: ${{ !cancelled() && hashFiles('govulncheck.sarif') != '' }}
+        with:
+          sarif_file: govulncheck.sarif
+      # govulncheck exits 0 whenever -format is set, so fail here on what its
+      # text output fails on: a vulnerable symbol the code calls, which the
+      # SARIF marks as level "error".
+      - name: Fail on called vulnerabilities
+        run: |
+          called=$(jq -r '[.runs[].results[] | select(.level == "error") | .ruleId] | unique | join(" ")' govulncheck.sarif)
+          if [ -n "$called" ]; then
+            echo "::error::Vulnerable code is called: $called"
+            exit 1
+          fi
