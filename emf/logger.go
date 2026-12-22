@@ -27,12 +27,15 @@ type Logger struct {
 	resetOnFlush      bool // set by WithResetDimensionsOnFlush
 	defaultContext    Context
 	contexts          []*Context
-	defaultProperties map[string]any // the Lambda properties and traceId, set by New
+	defaultProperties map[string]any // the environment's properties and traceId
 	properties        map[string]any // set with Property (a string) or PropertyValue (a json.RawMessage)
 	withoutDimensions bool
 	mergeDefaults     bool
 	envSettings       bool               // set by WithEnvSettings
-	defaults          *defaultDimensions // nil outside Lambda, or with WithoutDimensions
+	detect            bool               // set by WithEnvironmentDetection
+	detection         *detection         // nil unless New needs EC2 or ECS metadata
+	defaults          *defaultDimensions // nil if the environment has none, or with WithoutDimensions
+	defaultKeys       DimensionSet       // reserved for defaults, even if detection finds none
 	namespace         string             // of contexts that aren't given one
 	logGroupName      string
 	logGroupSet       bool // set by WithLogGroup, so the environment doesn't replace it
@@ -68,14 +71,14 @@ func (c *Context) do(fn func()) {
 	})
 }
 
-// defaultDimensions are the Lambda default dimensions, shared by the
+// defaultDimensions are the environment's default dimensions, shared by the
 // contexts of a logger that haven't dropped them. They are kept apart from the dimensions added to a
 // context, and only combined with them when a line is built. A value added
 // to a context with a default key replaces the default value in that
 // context. They are never changed after they are made, so loggers can share
 // them too.
 type defaultDimensions struct {
-	serviceName, serviceType string
+	logGroup, serviceName, serviceType string
 
 	set    DimensionSet
 	values []dimensionValue
@@ -88,28 +91,33 @@ type defaultDimensions struct {
 // again.
 var defaultDimensionsCache [2]atomic.Pointer[defaultDimensions]
 
-// newDefaultDimensions returns the defaults with the given values. They are
-// read only, and may be shared with other loggers.
-func newDefaultDimensions(serviceName, serviceType string, merge bool) *defaultDimensions {
+// newDefaultDimensions returns the defaults with the given values. If
+// logGroup is empty, there is no LogGroup dimension. They are read only, and
+// may be shared with other loggers.
+func newDefaultDimensions(logGroup, serviceName, serviceType string, merge bool) *defaultDimensions {
 	cache := &defaultDimensionsCache[0]
 	if merge {
 		cache = &defaultDimensionsCache[1]
 	}
-	if d := cache.Load(); d != nil && d.serviceName == serviceName && d.serviceType == serviceType {
+	if d := cache.Load(); d != nil && d.logGroup == logGroup && d.serviceName == serviceName && d.serviceType == serviceType {
 		return d
 	}
-	set := DimensionSet{"ServiceName", "ServiceType"}
 	d := &defaultDimensions{
+		logGroup:    logGroup,
 		serviceName: serviceName,
 		serviceType: serviceType,
-		set:         set,
+		set:         DimensionSet{"ServiceName", "ServiceType"},
 		values: []dimensionValue{
 			{"ServiceType", serviceType},
 			{"ServiceName", serviceName},
 		},
 		merge: merge,
-		sets:  []DimensionSet{set},
 	}
+	if logGroup != "" {
+		d.set = DimensionSet{"LogGroup", "ServiceName", "ServiceType"}
+		d.values = append(d.values, dimensionValue{"LogGroup", logGroup})
+	}
+	d.sets = []DimensionSet{d.set}
 	cache.Store(d)
 	return d
 }
@@ -160,7 +168,8 @@ func WithResetDimensionsOnFlush() LoggerOption {
 	}
 }
 
-// WithoutDimensions ignores default AWS Lambda related properties and dimensions.
+// WithoutDimensions ignores the default properties and dimensions of AWS
+// Lambda, and those WithEnvironmentDetection adds on EC2 and ECS.
 func WithoutDimensions() LoggerOption {
 	return func(l *Logger) {
 		l.withoutDimensions = true
@@ -178,8 +187,12 @@ func WithoutDimensions() LoggerOption {
 // counts the default keys it doesn't already have, so a set of yours can have
 // at most 28 other keys.
 //
-// It does nothing outside Lambda (when AWS_LAMBDA_FUNCTION_NAME isn't set),
-// or with WithoutDimensions.
+// With WithEnvironmentDetection, it also applies to the default dimensions on
+// EC2 and ECS. They include LogGroup, so there a set of yours can have at most
+// 27 other keys.
+//
+// It does nothing where there are no default dimensions, or with
+// WithoutDimensions.
 func WithMergedDefaultDimensions() LoggerOption {
 	return func(l *Logger) {
 		l.mergeDefaults = true
@@ -229,8 +242,10 @@ func New(opts ...LoggerOption) *Logger {
 	l.registry = newRegistry(l.onError)
 	l.registry.logger = &l
 
+	env := l.detectEnvironment()
+
 	if l.agent {
-		out, err := sharedAgentWriter(agentEndpoint())
+		out, err := sharedAgentWriter(agentEndpointIn(env))
 		if err != nil {
 			l.registry.report(fmt.Errorf("%w, so %s is used", err, defaultAgentEndpoint))
 		}
@@ -246,20 +261,16 @@ func New(opts ...LoggerOption) *Logger {
 	}
 
 	if !l.withoutDimensions {
-		// set default properties and dimensions for lambda function
-		fnName := os.Getenv("AWS_LAMBDA_FUNCTION_NAME")
-		if fnName != "" {
-			serviceName, serviceType := fnName, "AWS::Lambda::Function"
-			if l.envSettings {
-				serviceName = l.envSetting(envServiceName, maxDimensionValueLen, serviceName)
-				serviceType = l.envSetting(envServiceType, maxDimensionValueLen, serviceType)
-			}
-			l.defaults = newDefaultDimensions(serviceName, serviceType, l.mergeDefaults)
-			l.setDefaultProperty("executionEnvironment", os.Getenv("AWS_EXECUTION_ENV"))
-			l.setDefaultProperty("memorySize", os.Getenv("AWS_LAMBDA_FUNCTION_MEMORY_SIZE"))
-			l.setDefaultProperty("functionVersion", os.Getenv("AWS_LAMBDA_FUNCTION_VERSION"))
-			l.setDefaultProperty("logStreamId", os.Getenv("AWS_LAMBDA_LOG_STREAM_NAME"))
+		switch env {
+		case environmentOther:
+		case environmentLambda:
+			l.setLambdaDefaults()
+		default:
+			l.startDetection(env)
 		}
+	}
+	if l.defaults != nil {
+		l.defaultKeys = l.defaults.set
 	}
 
 	l.readTraceID()
@@ -267,6 +278,24 @@ func New(opts ...LoggerOption) *Logger {
 	l.defaultContext = newContext(l.namespace, l.defaults, l.registry)
 
 	return &l
+}
+
+// setLambdaDefaults sets the default properties and dimensions of a Lambda
+// function.
+func (l *Logger) setLambdaDefaults() {
+	serviceName, serviceType := os.Getenv("AWS_LAMBDA_FUNCTION_NAME"), "AWS::Lambda::Function"
+	if serviceName == "" { // AWS_EMF_ENVIRONMENT is Lambda
+		serviceName = unknownService
+	}
+	if l.envSettings {
+		serviceName = l.envSetting(envServiceName, maxDimensionValueLen, serviceName)
+		serviceType = l.envSetting(envServiceType, maxDimensionValueLen, serviceType)
+	}
+	l.defaults = newDefaultDimensions("", serviceName, serviceType, l.mergeDefaults)
+	l.setDefaultProperty("executionEnvironment", os.Getenv("AWS_EXECUTION_ENV"))
+	l.setDefaultProperty("memorySize", os.Getenv("AWS_LAMBDA_FUNCTION_MEMORY_SIZE"))
+	l.setDefaultProperty("functionVersion", os.Getenv("AWS_LAMBDA_FUNCTION_VERSION"))
+	l.setDefaultProperty("logStreamId", os.Getenv("AWS_LAMBDA_LOG_STREAM_NAME"))
 }
 
 // Dimension helps builds DimensionSet.
@@ -523,8 +552,12 @@ func (l *Logger) Log() {
 	// Take a snapshot under the lock, then encode outside it so concurrent
 	// Log calls don't wait on each other. Writing has its own lock, so lines
 	// are never mixed together.
+	l.awaitDetection()
 	var events []map[string]any
-	l.registry.do(func() { events = l.snapshot(l.timestamp) })
+	l.registry.do(func() {
+		l.applyDetection()
+		events = l.snapshot(l.timestamp)
+	})
 	l.write(events)
 }
 
@@ -563,11 +596,14 @@ func (l *Logger) Log() {
 // properties added while Flush runs, from other goroutines, are either
 // written by it or kept for the next one, never both.
 func (l *Logger) Flush() {
+	now := time.Now()
+	l.awaitDetection()
 	var events []map[string]any
 	l.registry.do(func() {
+		l.applyDetection()
 		timestamp := l.timestamp
 		if !l.timestampSet {
-			timestamp = time.Now().UnixMilli()
+			timestamp = now.UnixMilli()
 		}
 		l.readTraceID()
 		events = l.snapshot(timestamp)

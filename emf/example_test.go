@@ -327,3 +327,13 @@ func ExampleNewAgentWriter() {
 		emf.New(emf.WithWriter(agent), emf.WithLogGroup("my-logs")).Metric("Orders", orders).Log()
 	}
 }
+
+// Add default dimensions and properties on EC2 and ECS, name the service with
+// AWS_EMF_SERVICE_NAME, and send the lines to the CloudWatch agent.
+func ExampleWithEnvironmentDetection() {
+	emf.New(
+		emf.WithEnvironmentDetection(),
+		emf.WithEnvSettings(),
+		emf.WithAgentWriter(),
+	).Metric("Orders", 1).Log()
+}
