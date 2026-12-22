@@ -17,7 +17,7 @@ code, and nothing to mock in tests.
 - Bad input is skipped and reported, instead of silently breaking the whole log line
 - Safe to use from several goroutines at once
 - Reuse one logger for each unit of work with `Flush`
-- Lambda dimensions and properties added for you
+- Lambda dimensions and properties added for you, and EC2 and ECS ones as an option
 - Writes to stdout, or straight to the CloudWatch agent
 - The library itself only uses the standard library
 
@@ -366,6 +366,7 @@ emf.New(
 	emf.WithAgentWriter(),                         // write to the CloudWatch agent instead
 	emf.WithLogGroup("my-logs"),                   // log group for the CloudWatch agent
 	emf.WithEnvSettings(),                         // read the AWS_EMF_* settings
+	emf.WithEnvironmentDetection(),                // add dimensions and properties on EC2 and ECS
 	emf.WithErrorHandler(func(err error) {         // hear about skipped input and write errors
 		log.Println(err)
 	}),
@@ -414,6 +415,57 @@ outside Lambda, or with `WithoutDimensions()`.
 
 Turning it on for existing code moves each Lambda metric to the combined series. The old series stop
 getting data, so update any dashboards and alarms that use them.
+
+### EC2 and ECS defaults
+
+`WithEnvironmentDetection()` adds default dimensions and properties on EC2 and ECS too, as the
+official AWS libraries do. Nothing changes in Lambda.
+
+|               | ECS                                                                    | EC2                                                                      |
+|---------------|------------------------------------------------------------------------|--------------------------------------------------------------------------|
+| `LogGroup`    | Your log group, or the service name                                    | Your log group, or the service name and `-metrics`                       |
+| `ServiceName` | The image name, such as `checkout:1.4`                                 | `Unknown`                                                                |
+| `ServiceType` | `AWS::ECS::Container`                                                  | `AWS::EC2::Instance`                                                     |
+| Properties    | `containerId`, `createdAt`, `startedAt`, `image`, `cluster`, `taskArn` | `imageId`, `instanceId`, `instanceType`, `privateIp`, `availabilityZone` |
+
+These work like the Lambda dimensions above: they are a set of their own unless you use
+`WithMergedDefaultDimensions()`, and `SetDimensions`, `ResetDimensions` and `WithoutDimensions()` can
+drop them. With `LogGroup` merged in, a set can have at most 27 other keys. If you don't set a log
+group, lines for the CloudWatch agent also use the one in `LogGroup`.
+
+Set `AWS_EMF_SERVICE_NAME` and turn on `WithEnvSettings()` too. Otherwise every service on EC2 is
+called `Unknown`, and on ECS each new image tag starts new series:
+
+```go
+emf.New(emf.WithEnvironmentDetection(), emf.WithEnvSettings(), emf.WithAgentWriter())
+```
+
+Turning it on adds dimension sets, so there are more series to pay for, and the lines are longer.
+
+**How it detects.** Lambda and ECS set environment variables. Anything else is EC2 if the instance
+metadata service answers, and otherwise nothing is added. The metadata is read once for each process,
+in the background, starting with the first `New()`, which doesn't wait. Only the first `Log()` or
+`Flush()` can wait for it, for at most a second. Outside AWS, that wait can be the full second. The
+result is kept for the life of the process, so if the metadata can't be read, it isn't tried again.
+
+**Choosing the environment.** Set `AWS_EMF_ENVIRONMENT` to skip the detection:
+
+| Value            | What it does                                 |
+|------------------|----------------------------------------------|
+| `Lambda`         | Adds the [Lambda defaults](#lambda-defaults) |
+| `ECS`, `EC2`     | Adds the defaults above                      |
+| `Agent`, `Local` | Adds nothing, and reads no metadata          |
+
+`AWS_EC2_METADATA_DISABLED=true`, which the AWS SDKs read, also stops the calls to the EC2 metadata
+service.
+
+**Reserved names.** Metrics and properties can't be called `LogGroup`, `ServiceName` or `ServiceType`,
+even where the detection finds nothing, so a name that works on your computer also works on EC2.
+`AWS_EMF_ENVIRONMENT` set to `Agent` or `Local`, or `AWS_EC2_METADATA_DISABLED`, turns that off.
+
+**FireLens.** On ECS with FireLens, the log router picks the log group, so there is no `LogGroup`
+dimension. `WithAgentWriter()` then sends lines to the router, on port 25888 of `FLUENT_HOST`, unless
+`AWS_EMF_AGENT_ENDPOINT` is set. The router needs a TCP input on that port.
 
 ### CloudWatch agent
 
@@ -476,7 +528,8 @@ emf.New(emf.WithEnvSettings()).Metric("Orders", 1).Log() // namespace from AWS_E
 ```
 
 Values set in code win. The variables only replace defaults, so the service name and type do nothing
-when there are no default dimensions to change: outside Lambda, or with `WithoutDimensions()`. An
+when there are no default dimensions to change: outside Lambda (or EC2 and ECS, with
+[`WithEnvironmentDetection()`](#ec2-and-ecs-defaults)), or with `WithoutDimensions()`. An
 empty variable is the same as one that isn't set, and one CloudWatch wouldn't accept is skipped and
 reported to the error handler the first time the logger is used.
 
