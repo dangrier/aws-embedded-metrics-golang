@@ -22,8 +22,7 @@ func TestNew(t *testing.T) {
 		{
 			name: "default",
 			expected: &Logger{
-				out:       agent,
-				timestamp: time.Now().UnixMilli(),
+				out: agent,
 			},
 		},
 		{
@@ -44,7 +43,6 @@ func TestNew(t *testing.T) {
 			},
 			expected: &Logger{
 				out:               agent,
-				timestamp:         time.Now().UnixMilli(),
 				withoutDimensions: true,
 			},
 		},
@@ -55,7 +53,6 @@ func TestNew(t *testing.T) {
 			},
 			expected: &Logger{
 				out:              agent,
-				timestamp:        time.Now().UnixMilli(),
 				separateDefaults: true,
 			},
 		},
@@ -66,7 +63,6 @@ func TestNew(t *testing.T) {
 			},
 			expected: &Logger{
 				out:          agent,
-				timestamp:    time.Now().UnixMilli(),
 				logGroupName: "my-logs",
 			},
 		},

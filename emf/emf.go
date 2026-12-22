@@ -11,10 +11,9 @@
 //		MetricAs("OrderTotal", 120, emf.Count).
 //		Log()
 //
-// Log doesn't clear anything, so create a Logger for each unit of work. To
-// reuse one, such as a Logger shared by every invocation of a Lambda
-// function, call Flush instead, which writes the same lines and then clears
-// the metric values and properties.
+// Log clears the metric values and properties after writing them, so a Logger
+// can be reused for the next unit of work, such as one shared by every
+// invocation of a Lambda function. Flush does the same as Log.
 //
 // The defaults are those of the official AWS libraries. Lines go to stdout in
 // Lambda, and to the CloudWatch agent elsewhere (see WithAgentWriter). Set

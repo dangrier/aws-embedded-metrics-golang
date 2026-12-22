@@ -258,7 +258,7 @@ func FuzzSpecCompliance(f *testing.F) {
 	// their own if it is 1, and merged into each dimension set if it is 2. mode/3%5 picks how dimensions are
 	// reset or replaced before the line is written. mode/15%4 picks how the
 	// line is written: with Log, Flush, Flush after SetTimestamp, or Flush
-	// with WithResetDimensionsOnFlush. Every Flush is followed by a second
+	// with WithResetDimensionsOnFlush. Each is followed by a second
 	// unit of work and Flush, which must write none of the first unit's
 	// values or properties.
 	f.Setenv("AWS_LAMBDA_FUNCTION_NAME", "fn")
@@ -385,11 +385,8 @@ func FuzzSpecCompliance(f *testing.F) {
 				assertPropertyValue(t, buf.Bytes(), errs, fuzzCheckedKey, checked)
 			}
 		}
-		if write == writeLog {
-			return
-		}
 
-		// The next unit of work adds one metric. The flush must have cleared
+		// The next unit of work adds one metric. The first Log or Flush must have cleared
 		// every other metric and property, and removed the contexts, so only
 		// this metric is written, with its one value, and the checked
 		// property isn't. Its name may be a dimension the flush kept, and
@@ -400,7 +397,7 @@ func FuzzSpecCompliance(f *testing.F) {
 		ctx.Metric(fuzzFlushedName+"Ctx", 1)
 		other.Dimension(dimKey, dimValue)
 		if removed := slices.IndexFunc(errs, func(err error) bool {
-			return strings.Contains(err.Error(), "removed by Flush")
+			return strings.Contains(err.Error(), "removed by Log or Flush")
 		}); removed < 0 || len(errs) != 2 {
 			t.Errorf("expected 2 errors for the removed contexts, got %v", errs)
 		}
