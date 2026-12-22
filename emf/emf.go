@@ -28,9 +28,10 @@ import "encoding/json"
 
 // Metadata struct as defined in AWS Embedded Metrics Format spec.
 type Metadata struct {
-	Timestamp    int64             `json:"Timestamp"`
-	Metrics      []MetricDirective `json:"CloudWatchMetrics"`
-	LogGroupName string            `json:"LogGroupName,omitempty"`
+	Timestamp     int64             `json:"Timestamp"`
+	Metrics       []MetricDirective `json:"CloudWatchMetrics"`
+	LogGroupName  string            `json:"LogGroupName,omitempty"`
+	LogStreamName string            `json:"LogStreamName,omitempty"`
 }
 
 // MetricDirective struct as defined in AWS Embedded Metrics Format spec.

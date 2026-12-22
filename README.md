@@ -364,6 +364,7 @@ emf.New(
 	emf.WithoutDimensions(),                       // leave out the Lambda dimensions and properties
 	emf.WithMergedDefaultDimensions(),             // add the Lambda dimensions to each of your sets
 	emf.WithLogGroup("my-logs"),                   // log group for the CloudWatch agent
+	emf.WithEnvSettings(),                         // read the AWS_EMF_* settings
 	emf.WithErrorHandler(func(err error) {         // hear about skipped input and write errors
 		log.Println(err)
 	}),
@@ -412,6 +413,32 @@ outside Lambda, or with `WithoutDimensions()`.
 
 Turning it on for existing code moves each Lambda metric to the combined series. The old series stop
 getting data, so update any dashboards and alarms that use them.
+
+### Settings from the environment
+
+The official AWS libraries are configured with `AWS_EMF_*` environment variables. `WithEnvSettings()`
+reads the same ones, so services in different languages can share their settings:
+
+| Variable                  | What it sets                                 | Set in code with          |
+|---------------------------|----------------------------------------------|---------------------------|
+| `AWS_EMF_NAMESPACE`       | Namespace, instead of `aws-embedded-metrics` | `Namespace`               |
+| `AWS_EMF_SERVICE_NAME`    | Value of the default dimension `ServiceName` | a dimension with that key |
+| `AWS_EMF_SERVICE_TYPE`    | Value of the default dimension `ServiceType` | a dimension with that key |
+| `AWS_EMF_LOG_GROUP_NAME`  | Log group for the CloudWatch agent           | `WithLogGroup`            |
+| `AWS_EMF_LOG_STREAM_NAME` | Log stream for the CloudWatch agent          | -                         |
+
+```go
+emf.New(emf.WithEnvSettings()).Metric("Orders", 1).Log() // namespace from AWS_EMF_NAMESPACE
+```
+
+Values set in code win. The variables only replace defaults, so the service name and type do nothing
+when there are no default dimensions to change: outside Lambda, or with `WithoutDimensions()`. An
+empty variable is the same as one that isn't set, and one CloudWatch wouldn't accept is skipped and
+reported to the error handler the first time the logger is used.
+
+Before turning it on, check whether these variables are already set where your code runs, for
+example for a Node.js or Python service. If they are, your metrics move to a new namespace or new
+`ServiceName` series, and dashboards and alarms on the old ones stop getting data.
 
 ## Spec compliance and errors
 

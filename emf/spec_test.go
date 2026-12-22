@@ -25,15 +25,16 @@ import (
 // so specViolations checks those rules separately.
 
 const (
-	maxEventBytes         = 1 << 20 // 1 MB
-	maxMetricDefinitions  = 100
-	maxMetricArrayValues  = 100
-	maxDimensionValueLen  = 1024
-	maxTimestampPast      = 14 * 24 * time.Hour
-	maxTimestampFuture    = 2 * time.Hour
-	schemaFile            = "testdata/spec/emf.schema.json"
-	specExampleFile       = "testdata/spec/example.json"
-	cloudWatchAgentLogKey = "LogGroupName"
+	maxEventBytes        = 1 << 20 // 1 MB
+	maxMetricDefinitions = 100
+	maxMetricArrayValues = 100
+	maxDimensionValueLen = 1024
+	maxTimestampPast     = 14 * 24 * time.Hour
+	maxTimestampFuture   = 2 * time.Hour
+	schemaFile           = "testdata/spec/emf.schema.json"
+	specExampleFile      = "testdata/spec/example.json"
+	agentLogGroupKey     = "LogGroupName"
+	agentLogStreamKey    = "LogStreamName"
 )
 
 // maxMetricMagnitude is 2^360, the largest magnitude a metric value may have.
@@ -103,8 +104,9 @@ func specViolations(line []byte, now time.Time) []string {
 	}
 
 	aws, _ := root["_aws"].(map[string]any)
-	// LogGroupName is not in the spec, but the CloudWatch agent reads it.
-	checkMembers(add, "_aws", aws, "Timestamp", "CloudWatchMetrics", cloudWatchAgentLogKey)
+	// The log group and stream are not in the spec, but the CloudWatch agent
+	// reads them.
+	checkMembers(add, "_aws", aws, "Timestamp", "CloudWatchMetrics", agentLogGroupKey, agentLogStreamKey)
 
 	if n, ok := aws["Timestamp"].(json.Number); ok {
 		if ms, err := n.Int64(); err == nil {

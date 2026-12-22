@@ -30,8 +30,12 @@ type Logger struct {
 	properties        map[string]any // set with Property (a string) or PropertyValue (a json.RawMessage)
 	withoutDimensions bool
 	mergeDefaults     bool
+	envSettings       bool               // set by WithEnvSettings
 	defaults          *defaultDimensions // nil outside Lambda, or with WithoutDimensions
+	namespace         string             // of contexts that aren't given one
 	logGroupName      string
+	logGroupSet       bool // set by WithLogGroup, so the environment doesn't replace it
+	logStreamName     string
 	onError           func(error)
 	registry          *registry
 	writeMu           sync.Mutex
@@ -70,7 +74,8 @@ func (c *Context) do(fn func()) {
 // context. They are never changed after they are made, so loggers can share
 // them too.
 type defaultDimensions struct {
-	fnName string
+	serviceName, serviceType string
+
 	set    DimensionSet
 	values []dimensionValue
 	merge  bool           // set by WithMergedDefaultDimensions
@@ -82,23 +87,24 @@ type defaultDimensions struct {
 // again.
 var defaultDimensionsCache [2]atomic.Pointer[defaultDimensions]
 
-// newDefaultDimensions returns the defaults for a Lambda function. They are
+// newDefaultDimensions returns the defaults with the given values. They are
 // read only, and may be shared with other loggers.
-func newDefaultDimensions(fnName string, merge bool) *defaultDimensions {
+func newDefaultDimensions(serviceName, serviceType string, merge bool) *defaultDimensions {
 	cache := &defaultDimensionsCache[0]
 	if merge {
 		cache = &defaultDimensionsCache[1]
 	}
-	if d := cache.Load(); d != nil && d.fnName == fnName {
+	if d := cache.Load(); d != nil && d.serviceName == serviceName && d.serviceType == serviceType {
 		return d
 	}
 	set := DimensionSet{"ServiceName", "ServiceType"}
 	d := &defaultDimensions{
-		fnName: fnName,
-		set:    set,
+		serviceName: serviceName,
+		serviceType: serviceType,
+		set:         set,
 		values: []dimensionValue{
-			{"ServiceType", "AWS::Lambda::Function"},
-			{"ServiceName", fnName},
+			{"ServiceType", serviceType},
+			{"ServiceName", serviceName},
 		},
 		merge: merge,
 		sets:  []DimensionSet{set},
@@ -180,6 +186,7 @@ func WithMergedDefaultDimensions() LoggerOption {
 func WithLogGroup(logGroup string) LoggerOption {
 	return func(l *Logger) {
 		l.logGroupName = logGroup
+		l.logGroupSet = true
 	}
 }
 
@@ -202,23 +209,40 @@ func WithErrorHandler(fn func(error)) LoggerOption {
 // - Timestamp set to the time when New was called, for Log. Flush writes
 // the time it is called instead.
 // Specify LoggerOptions to customize the logger. The Lambda environment
-// variables are read once, by New, and contexts made later with NewContext
+// variables, and those WithEnvSettings reads, are read once, by New, and contexts made later with NewContext
 // use the same values.
 func New(opts ...LoggerOption) *Logger {
 	l := Logger{
 		out:       os.Stdout,
 		timestamp: time.Now().UnixMilli(),
+		namespace: defaultNamespace,
 	}
 
 	for _, opt := range opts {
 		opt(&l)
 	}
 
+	l.registry = newRegistry(l.onError)
+	l.registry.logger = &l
+
+	if l.envSettings {
+		l.namespace = l.envSetting(envNamespace, maxNameLen, l.namespace)
+		if !l.logGroupSet {
+			l.logGroupName = l.envSetting(envLogGroupName, maxLogNameLen, "")
+		}
+		l.logStreamName = l.envSetting(envLogStreamName, maxLogNameLen, "")
+	}
+
 	if !l.withoutDimensions {
 		// set default properties and dimensions for lambda function
 		fnName := os.Getenv("AWS_LAMBDA_FUNCTION_NAME")
 		if fnName != "" {
-			l.defaults = newDefaultDimensions(fnName, l.mergeDefaults)
+			serviceName, serviceType := fnName, "AWS::Lambda::Function"
+			if l.envSettings {
+				serviceName = l.envSetting(envServiceName, maxDimensionValueLen, serviceName)
+				serviceType = l.envSetting(envServiceType, maxDimensionValueLen, serviceType)
+			}
+			l.defaults = newDefaultDimensions(serviceName, serviceType, l.mergeDefaults)
 			l.setDefaultProperty("executionEnvironment", os.Getenv("AWS_EXECUTION_ENV"))
 			l.setDefaultProperty("memorySize", os.Getenv("AWS_LAMBDA_FUNCTION_MEMORY_SIZE"))
 			l.setDefaultProperty("functionVersion", os.Getenv("AWS_LAMBDA_FUNCTION_VERSION"))
@@ -228,9 +252,7 @@ func New(opts ...LoggerOption) *Logger {
 
 	l.readTraceID()
 
-	l.registry = newRegistry(l.onError)
-	l.registry.logger = &l
-	l.defaultContext = newContext(l.defaults, l.registry)
+	l.defaultContext = newContext(l.namespace, l.defaults, l.registry)
 
 	return &l
 }
@@ -854,9 +876,10 @@ func (l *Logger) eventValues(directives []MetricDirective, g contextGroup, dims 
 		}
 	}
 	values[metadataKey] = Metadata{
-		Timestamp:    timestamp,
-		Metrics:      directives,
-		LogGroupName: l.logGroupName,
+		Timestamp:     timestamp,
+		Metrics:       directives,
+		LogGroupName:  l.logGroupName,
+		LogStreamName: l.logStreamName,
 	}
 	return values
 }
@@ -871,7 +894,7 @@ func (l *Logger) eventValues(directives []MetricDirective, g contextGroup, dims 
 func (l *Logger) NewContext() *Context {
 	var c Context
 	l.registry.do(func() {
-		c = newContext(l.defaults, l.registry)
+		c = newContext(l.namespace, l.defaults, l.registry)
 		l.contexts = append(l.contexts, &c)
 	})
 	return &c
@@ -1219,9 +1242,9 @@ func sameKeys(a, b DimensionSet) bool {
 	return true
 }
 
-func newContext(defaults *defaultDimensions, reg *registry) Context {
+func newContext(namespace string, defaults *defaultDimensions, reg *registry) Context {
 	return Context{
-		metricDirective: MetricDirective{Namespace: "aws-embedded-metrics"},
+		metricDirective: MetricDirective{Namespace: namespace},
 		defaults:        defaults,
 		registry:        reg,
 	}
