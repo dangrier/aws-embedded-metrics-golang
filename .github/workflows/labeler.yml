@@ -1,9 +1,12 @@
 name: labeler
 
-# pull_request_target lets the labeler add labels to PRs. It only reads the
-# list of changed files and never checks out or runs PR code.
+# GitHub blocks pull_request_target in public repositories by default, so this
+# runs on pull_request. Branches in this repository, Dependabot's included, get
+# a token that can label the PR; a fork's token is read-only, so fork PRs are
+# skipped and labelled by hand. It only reads the list of changed files and
+# never checks out or runs PR code.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
@@ -11,6 +14,7 @@ permissions:
 
 jobs:
   label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     permissions:
       contents: read
