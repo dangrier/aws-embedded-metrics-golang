@@ -20,9 +20,9 @@ import (
 type Logger struct {
 	out       io.Writer
 	agent     bool  // set by WithAgentWriter, until New sets out
-	timestamp int64 // milliseconds since the Unix epoch
+	timestamp int64 // milliseconds since the Unix epoch, if timestampSet
 	// timestampSet is true once the timestamp is set with WithTimestamp or
-	// SetTimestamp. Then Flush writes it too, instead of the current time.
+	// SetTimestamp. Then Log writes it, instead of the current time.
 	timestampSet      bool
 	resetOnFlush      bool // set by WithResetDimensionsOnFlush
 	defaultContext    Context
@@ -30,19 +30,20 @@ type Logger struct {
 	defaultProperties map[string]any // the environment's properties and traceId
 	properties        map[string]any // set with Property (a string) or PropertyValue (a json.RawMessage)
 	withoutDimensions bool
-	mergeDefaults     bool
-	envSettings       bool               // set by WithEnvSettings
-	detect            bool               // set by WithEnvironmentDetection
-	detection         *detection         // nil unless New needs EC2 or ECS metadata
-	defaults          *defaultDimensions // nil if the environment has none, or with WithoutDimensions
-	defaultKeys       DimensionSet       // reserved for defaults, even if detection finds none
-	namespace         string             // of contexts that aren't given one
-	logGroupName      string
-	logGroupSet       bool // set by WithLogGroup, so the environment doesn't replace it
-	logStreamName     string
-	onError           func(error)
-	registry          *registry
-	writeMu           sync.Mutex
+	separateDefaults  bool // set by WithSeparateDefaultDimensions
+	// The two fields below are set by the options of the same names.
+	withoutEnvSettings bool
+	withoutDetection   bool               // WithoutEnvironmentDetection
+	detection          *detection         // nil unless New needs EC2 or ECS metadata
+	defaults           *defaultDimensions // nil if the environment has none, or with WithoutDimensions
+	defaultKeys        DimensionSet       // reserved for defaults, even if detection finds none
+	namespace          string             // of contexts that aren't given one
+	logGroupName       string
+	logGroupSet        bool // set by WithLogGroup, so the environment doesn't replace it
+	logStreamName      string
+	onError            func(error)
+	registry           *registry
+	writeMu            sync.Mutex
 }
 
 // Context gives ability to add another MetricDirective section for Logger.
@@ -55,16 +56,16 @@ type Context struct {
 	// as each set is added, so Log doesn't build them again.
 	written  []DimensionSet
 	registry *registry
-	removed  bool // set by the Flush that removed the context from its logger
+	removed  bool // set by the Log that removed the context from its logger
 }
 
-// do runs fn while holding the registry lock, unless a Flush removed c from
+// do runs fn while holding the registry lock, unless a Log removed c from
 // its logger. Then fn doesn't run, and the use is reported, since c's values
 // would never be written.
 func (c *Context) do(fn func()) {
 	c.registry.do(func() {
 		if c.removed {
-			c.registry.invalid("skipped: the context was removed by Flush, so make a new one with NewContext")
+			c.registry.invalid("skipped: the context was removed by Log or Flush, so make a new one with NewContext")
 			return
 		}
 		fn()
@@ -82,7 +83,7 @@ type defaultDimensions struct {
 
 	set    DimensionSet
 	values []dimensionValue
-	merge  bool           // set by WithMergedDefaultDimensions
+	merge  bool           // unless WithSeparateDefaultDimensions is used
 	sets   []DimensionSet // {set}, written for a context with no sets of its own
 }
 
@@ -132,9 +133,9 @@ type dimensionValue struct {
 // LoggerOption defines a function that can be used to customize a logger.
 type LoggerOption func(l *Logger)
 
-// WithWriter customizes the writer used by a logger. To write to the
-// CloudWatch agent, use WithAgentWriter, or pass a NewAgentWriter, which
-// reconnects after a failure.
+// WithWriter customizes the writer used by a logger. By default, it is
+// os.Stdout in Lambda, or if AWS_EMF_ENVIRONMENT is Local, and otherwise the
+// CloudWatch agent (see WithAgentWriter).
 func WithWriter(w io.Writer) LoggerOption {
 	return func(l *Logger) {
 		l.out = w
@@ -142,8 +143,8 @@ func WithWriter(w io.Writer) LoggerOption {
 	}
 }
 
-// WithTimestamp customizes the timestamp used by a logger. Log and Flush
-// both write it, and it is kept across flushes, as with SetTimestamp.
+// WithTimestamp customizes the timestamp used by a logger. Every Log writes
+// it, as with SetTimestamp.
 // CloudWatch only publishes metrics with a timestamp from 14 days in the past
 // to 2 hours in the future, checked when a line is written.
 func WithTimestamp(t time.Time) LoggerOption {
@@ -153,15 +154,14 @@ func WithTimestamp(t time.Time) LoggerOption {
 	}
 }
 
-// WithResetDimensionsOnFlush makes each Flush remove the dimensions you
+// WithResetDimensionsOnFlush makes each Log or Flush remove the dimensions you
 // added to the default context, as ResetDimensions does, so the next unit of
 // work starts without them. Dimensions set with SetDimensions are removed
 // too. The default context keeps its namespace, and its choice about the
 // Lambda default dimensions: if it dropped them with ResetDimensions(false)
 // or SetDimensions(false, ...), it doesn't get them back. Without this
-// option, Flush keeps the default context's dimensions. Either way, Flush
-// removes the contexts made with NewContext, and with them their dimensions.
-// Log never removes dimensions.
+// option, Log keeps the default context's dimensions. Either way, Log removes
+// the contexts made with NewContext, and with them their dimensions.
 func WithResetDimensionsOnFlush() LoggerOption {
 	return func(l *Logger) {
 		l.resetOnFlush = true
@@ -169,33 +169,32 @@ func WithResetDimensionsOnFlush() LoggerOption {
 }
 
 // WithoutDimensions ignores the default properties and dimensions of AWS
-// Lambda, and those WithEnvironmentDetection adds on EC2 and ECS.
+// Lambda, EC2 and ECS. EC2 and ECS metadata isn't read.
 func WithoutDimensions() LoggerOption {
 	return func(l *Logger) {
 		l.withoutDimensions = true
 	}
 }
 
-// WithMergedDefaultDimensions adds the Lambda default dimensions,
-// ServiceName and ServiceType, to each of your dimension sets, as the
-// official AWS libraries do, instead of writing them as a separate set. A
-// context without dimension sets of its own still gets the default set,
-// unless it dropped the defaults with ResetDimensions(false) or
-// SetDimensions(false, ...).
-// Each metric is then published once per set of yours, instead of once more
-// for the default set, so it costs less. The 30-key limit of a dimension set
-// counts the default keys it doesn't already have, so a set of yours can have
-// at most 28 other keys.
+// WithSeparateDefaultDimensions writes the default dimensions, such as
+// ServiceName and ServiceType in Lambda, as a dimension set of their own, as
+// v1 did, instead of adding them to each of your sets. Each metric is then
+// published once per set of yours, and once more for the default set, so it
+// costs more.
 //
-// With WithEnvironmentDetection, it also applies to the default dimensions on
-// EC2 and ECS. They include LogGroup, so there a set of yours can have at most
-// 27 other keys.
+// Without this option, they are added to each of your sets, as in the official
+// AWS libraries. A context without dimension sets of its own gets the default
+// set, unless it dropped the defaults with ResetDimensions(false) or
+// SetDimensions(false, ...). The 30-key limit of a dimension set counts the
+// default keys it doesn't already have, so a set of yours can have at most 28
+// other keys in Lambda, and 27 on EC2 and ECS, where the defaults include
+// LogGroup.
 //
 // It does nothing where there are no default dimensions, or with
 // WithoutDimensions.
-func WithMergedDefaultDimensions() LoggerOption {
+func WithSeparateDefaultDimensions() LoggerOption {
 	return func(l *Logger) {
-		l.mergeDefaults = true
+		l.separateDefaults = true
 	}
 }
 
@@ -221,19 +220,15 @@ func WithErrorHandler(fn func(error)) LoggerOption {
 }
 
 // New creates logger with reasonable defaults for Lambda functions:
-// - Prints to os.Stdout.
-// - Context based on Lambda environment variables.
-// - Timestamp set to the time when New was called, for Log. Flush writes
-// the time it is called instead.
+// - Prints to os.Stdout in Lambda, and otherwise to the CloudWatch agent.
+// - Context based on Lambda environment variables, or on EC2 or ECS metadata.
+// - Settings from the AWS_EMF_* environment variables.
+// - Timestamp set to the time when Log is called.
 // Specify LoggerOptions to customize the logger. The Lambda environment
-// variables, and those WithEnvSettings reads, are read once, by New, and contexts made later with NewContext
+// variables, and the AWS_EMF_* ones, are read once, by New, and contexts made later with NewContext
 // use the same values.
 func New(opts ...LoggerOption) *Logger {
-	l := Logger{
-		out:       os.Stdout,
-		timestamp: time.Now().UnixMilli(),
-		namespace: defaultNamespace,
-	}
+	l := Logger{namespace: defaultNamespace}
 
 	for _, opt := range opts {
 		opt(&l)
@@ -244,7 +239,11 @@ func New(opts ...LoggerOption) *Logger {
 
 	env := l.detectEnvironment()
 
-	if l.agent {
+	switch {
+	case l.out != nil: // set by WithWriter
+	case !l.agent && (env == environmentLambda || env == environmentLocal):
+		l.out = os.Stdout
+	default:
 		out, err := sharedAgentWriter(agentEndpointIn(env))
 		if err != nil {
 			l.registry.report(fmt.Errorf("%w, so %s is used", err, defaultAgentEndpoint))
@@ -252,7 +251,7 @@ func New(opts ...LoggerOption) *Logger {
 		l.out = out
 	}
 
-	if l.envSettings {
+	if !l.withoutEnvSettings {
 		l.namespace = l.envSetting(envNamespace, maxNameLen, l.namespace)
 		if !l.logGroupSet {
 			l.logGroupName = l.envSetting(envLogGroupName, maxLogNameLen, "")
@@ -262,11 +261,13 @@ func New(opts ...LoggerOption) *Logger {
 
 	if !l.withoutDimensions {
 		switch env {
-		case environmentOther:
+		case environmentOther, environmentLocal:
 		case environmentLambda:
 			l.setLambdaDefaults()
 		default:
-			l.startDetection(env)
+			if !l.withoutDetection {
+				l.startDetection(env)
+			}
 		}
 	}
 	if l.defaults != nil {
@@ -287,11 +288,11 @@ func (l *Logger) setLambdaDefaults() {
 	if serviceName == "" { // AWS_EMF_ENVIRONMENT is Lambda
 		serviceName = unknownService
 	}
-	if l.envSettings {
+	if !l.withoutEnvSettings {
 		serviceName = l.envSetting(envServiceName, maxDimensionValueLen, serviceName)
 		serviceType = l.envSetting(envServiceType, maxDimensionValueLen, serviceType)
 	}
-	l.defaults = newDefaultDimensions("", serviceName, serviceType, l.mergeDefaults)
+	l.defaults = newDefaultDimensions("", serviceName, serviceType, !l.separateDefaults)
 	l.setDefaultProperty("executionEnvironment", os.Getenv("AWS_EXECUTION_ENV"))
 	l.setDefaultProperty("memorySize", os.Getenv("AWS_LAMBDA_FUNCTION_MEMORY_SIZE"))
 	l.setDefaultProperty("functionVersion", os.Getenv("AWS_LAMBDA_FUNCTION_VERSION"))
@@ -419,7 +420,7 @@ func (l *Logger) storeProperty(key string, value any) {
 
 // readTraceID sets the traceId property from the X-Ray trace header Lambda
 // sets for each invocation, or removes it if the trace isn't sampled. New
-// and Flush call it. Flush holds the registry lock.
+// and Log call it. Log holds the registry lock.
 func (l *Logger) readTraceID() {
 	// only collect traces which have been sampled
 	amznTraceID := os.Getenv("_X_AMZN_TRACE_ID")
@@ -450,9 +451,9 @@ func (l *Logger) Dimension(key, value string) *Logger {
 // once, and the last value wins. If the context already has a set with the
 // same keys, in any order, the set isn't added again, but the values are
 // updated. A key that is already a property replaces it, and that is
-// reported. With WithMergedDefaultDimensions in Lambda, a set may have at
-// most 30 keys including ServiceName and ServiceType, unless the context
-// dropped the defaults.
+// reported. A set may have at most 30 keys including the default
+// dimensions, unless the context dropped them, or the logger was made with
+// WithSeparateDefaultDimensions.
 func (l *Logger) DimensionSet(dimensions ...Dimension) *Logger {
 	l.registry.do(func() { l.defaultContext.dimensionSet(dimensions) })
 	return l
@@ -532,7 +533,12 @@ func (l *Logger) MetricsFloatAs(m map[string]float64, unit MetricUnit) *Logger {
 	return l
 }
 
-// Log prints all Contexts and metric values to chosen output in Embedded Metric Format.
+// Log writes the metrics of every context to the CloudWatch agent, stdout or
+// another writer, in the Embedded Metric Format, then clears them, so the
+// logger can be reused for the next unit of work, such as the next Lambda
+// invocation. A value is only written once, and a metric name can be used
+// again with any unit, or as a dimension or property, without being reported.
+//
 // Contexts share a line unless they disagree on a dimension value (the same
 // key with different values), in which case they are written on separate
 // lines so each context's metrics keep their own value. The spec allows at
@@ -542,62 +548,37 @@ func (l *Logger) MetricsFloatAs(m map[string]float64, unit MetricUnit) *Logger {
 // CloudWatch's 1 MB limit, is reported to the error handler, but the lines
 // are still written.
 //
-// Log doesn't clear anything. It writes every value added since New (or
-// since the last Flush), so calling it again writes the earlier values again,
-// and the timestamp stays at the time New was called (or the one set by
-// WithTimestamp or SetTimestamp). To reuse a logger, such as one shared by
-// every invocation of a Lambda function, call Flush instead. Otherwise,
-// create a new Logger for each unit of work.
-func (l *Logger) Log() {
-	// Take a snapshot under the lock, then encode outside it so concurrent
-	// Log calls don't wait on each other. Writing has its own lock, so lines
-	// are never mixed together.
-	l.awaitDetection()
-	var events []map[string]any
-	l.registry.do(func() {
-		l.applyDetection()
-		events = l.snapshot(l.timestamp)
-	})
-	l.write(events)
-}
-
-// Flush writes the lines Log would, then clears every metric value and
-// every property set with Property or PropertyValue, and removes every
-// context made with NewContext, so the logger can be reused for the next
-// unit of work, such as the next Lambda invocation. A value written by one
-// Flush isn't written by a later one, and a metric name can be used again
-// with any unit, or as a dimension or property, without being reported.
-// Log doesn't clear anything, so on a reused logger, call only Flush: a Log
-// before a Flush writes the same values again.
+// Log clears every metric value and every property set with Property or
+// PropertyValue, and removes every context made with NewContext. A removed
+// context's dimensions aren't written again, and its keys are free for other
+// uses. A Context kept after a Log removed it does nothing, and each use is
+// reported to the error handler, so make a new one with NewContext for each
+// unit of work.
 //
-// A removed context's dimensions aren't written again, and its keys are free
-// for other uses. A Context kept after a Flush removed it does nothing, and
-// each use is reported to the error handler, so make a new one with
-// NewContext for each unit of work.
-//
-// For the default context, Flush keeps:
+// For the default context, Log keeps:
 //   - the namespace
 //   - the dimensions, unless the logger was made with
 //     WithResetDimensionsOnFlush
-//   - its choice about the Lambda default dimensions
-//   - the Lambda properties New added, which are written on every line.
-//     Lambda sets the trace header for each invocation, so traceId is read
-//     again by each Flush, and is written only if the trace is sampled
+//   - its choice about the default dimensions
+//   - the default properties of Lambda, EC2 or ECS, which are written on every
+//     line. Lambda sets the trace header for each invocation, so traceId is
+//     read again by each Log, and is written only if the trace is sampled
 //   - the timestamp, if it was set with WithTimestamp or SetTimestamp
 //
-// Without a timestamp set that way, each Flush writes the time it is called,
-// not the time of New, so a logger kept for a long time doesn't write an old
-// timestamp. Log still writes the time of New. SetTimestamp with the zero
-// time.Time isn't special: it sets that time, and doesn't go back to the
-// time of each Flush.
+// Without a timestamp set that way, each Log writes the time it is called.
+// SetTimestamp with the zero time.Time isn't special: it sets that time, and
+// doesn't go back to the time of each Log.
 //
-// With no metrics, Flush writes nothing, as Log does, but still clears the
-// properties, and the dimensions with WithResetDimensionsOnFlush. Values and
-// properties added while Flush runs, from other goroutines, are either
-// written by it or kept for the next one, never both.
-func (l *Logger) Flush() {
+// With no metrics, Log writes nothing, but still clears the properties, and
+// the dimensions with WithResetDimensionsOnFlush. Values and properties added
+// while Log runs, from other goroutines, are either written by it or kept for
+// the next one, never both.
+func (l *Logger) Log() {
 	now := time.Now()
 	l.awaitDetection()
+	// Take a snapshot under the lock, then encode outside it so concurrent
+	// Log calls don't wait on each other. Writing has its own lock, so lines
+	// are never mixed together.
 	var events []map[string]any
 	l.registry.do(func() {
 		l.applyDetection()
@@ -612,9 +593,13 @@ func (l *Logger) Flush() {
 	l.write(events)
 }
 
-// SetTimestamp sets the timestamp Log and Flush write, replacing the one
-// from New or WithTimestamp. It is kept across flushes, until it is set
-// again. CloudWatch only publishes metrics with a timestamp from 14 days in
+// Flush does the same as Log. It has the name the official AWS libraries use.
+func (l *Logger) Flush() {
+	l.Log()
+}
+
+// SetTimestamp sets the timestamp Log writes, instead of the time it is
+// called. Every later Log writes it, until it is set again. CloudWatch only publishes metrics with a timestamp from 14 days in
 // the past to 2 hours in the future. That is checked when a line is written,
 // not when the timestamp is set, and a timestamp outside it is reported to
 // the error handler, but the lines are still written.
@@ -626,7 +611,7 @@ func (l *Logger) SetTimestamp(t time.Time) *Logger {
 	return l
 }
 
-// clear removes what Flush clears. It must be called while holding the
+// clear removes what Log clears. It must be called while holding the
 // registry lock. A snapshot copies the values and properties it needs, and
 // metric slices are replaced, not truncated, so a snapshot taken before
 // stays valid.
@@ -936,9 +921,9 @@ func (l *Logger) eventValues(directives []MetricDirective, g contextGroup, dims 
 // namespace, dimension sets and dimension values, and shares the logger's
 // properties. Contexts are written on the same line, unless they set the
 // same dimension key to different values. Then they are written on separate
-// lines, so each context's metrics keep their own value. Flush removes the
+// lines, so each context's metrics keep their own value. Log removes the
 // context from the logger, after writing its metrics, so on a reused logger,
-// make the contexts for each unit of work after the last Flush.
+// make the contexts for each unit of work after the last Log.
 func (l *Logger) NewContext() *Context {
 	var c Context
 	l.registry.do(func() {
@@ -965,9 +950,9 @@ func (c *Context) Dimension(key, value string) *Context {
 // once, and the last value wins. If the context already has a set with the
 // same keys, in any order, the set isn't added again, but the values are
 // updated. A key that is already a property replaces it, and that is
-// reported. With WithMergedDefaultDimensions in Lambda, a set may have at
-// most 30 keys including ServiceName and ServiceType, unless the context
-// dropped the defaults.
+// reported. A set may have at most 30 keys including the default
+// dimensions, unless the context dropped them, or the logger was made with
+// WithSeparateDefaultDimensions.
 func (c *Context) DimensionSet(dimensions ...Dimension) *Context {
 	c.do(func() { c.dimensionSet(dimensions) })
 	return c
@@ -1004,7 +989,7 @@ func (c *Context) ResetDimensions(useDefault bool) *Context {
 // the new ones. With useDefault false, the context stops writing the Lambda
 // default dimensions, as the official AWS libraries' setDimensions does. With
 // useDefault true, they are kept, or written again if they were dropped, and
-// WithMergedDefaultDimensions merges them into each set.
+// are merged into each set, unless WithSeparateDefaultDimensions is used.
 //
 // Each set is added as with DimensionSet: an invalid set is skipped and
 // reported while the others are still added, a set with the same keys as an
@@ -1068,7 +1053,7 @@ func (c *Context) resetDimensions(useDefault bool) {
 // resetOwnDimensions removes the dimension sets and values added to c, and
 // keeps c's choice about the default dimensions: a context that dropped them
 // with ResetDimensions(false) or SetDimensions(false, ...) doesn't get them
-// back. With WithResetDimensionsOnFlush, Flush calls it on the default
+// back. With WithResetDimensionsOnFlush, Log calls it on the default
 // context while holding the registry lock, so the next unit of work starts
 // without the last one's dimensions.
 func (c *Context) resetOwnDimensions() {

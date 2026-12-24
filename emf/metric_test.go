@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 // logLines logs with a fresh logger and returns each line decoded, plus any

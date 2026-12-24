@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 // TestResetDimensions checks what ResetDimensions and SetDimensions report,
@@ -162,7 +162,7 @@ func TestResetDimensions(t *testing.T) {
 			given: func(l *emf.Logger) {
 				l.SetDimensions(false, dims("a", "b")).ResetDimensions(true).Dimension("c", "d")
 			},
-			want:    []string{`"Dimensions":[["ServiceName","ServiceType"],["c"]]`, `"ServiceName":"fn"`},
+			want:    []string{`"Dimensions":[["ServiceName","ServiceType","c"]]`, `"ServiceName":"fn"`},
 			notWant: []string{`"a"`},
 		},
 		{
@@ -275,8 +275,8 @@ func TestSetDimensionsLimit(t *testing.T) {
 			opts := []emf.LoggerOption{emf.WithWriter(&buf), emf.WithErrorHandler(func(err error) {
 				errs = append(errs, err)
 			})}
-			if tc.merged {
-				opts = append(opts, emf.WithMergedDefaultDimensions())
+			if !tc.merged {
+				opts = append(opts, emf.WithSeparateDefaultDimensions())
 			}
 			logger := emf.New(opts...)
 			logger.SetDimensions(tc.useDefault, keys(tc.keys), []emf.Dimension{emf.NewDimension("Service", "s")}).Metric("good", 1)
@@ -317,8 +317,8 @@ func TestConcurrentResetDimensions(t *testing.T) {
 			t.Setenv("AWS_LAMBDA_FUNCTION_NAME", "fn")
 			var out syncBuffer
 			opts := []emf.LoggerOption{emf.WithWriter(&out)}
-			if merged {
-				opts = append(opts, emf.WithMergedDefaultDimensions())
+			if !merged {
+				opts = append(opts, emf.WithSeparateDefaultDimensions())
 			}
 			logger := emf.New(opts...).Dimension("Worker", "default").Metric("m", 1)
 

@@ -11,7 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 // flushedLine is the part of a log line the flush tests look at.
@@ -134,7 +134,7 @@ func TestFlushWithoutMetrics(t *testing.T) {
 
 // TestFlushTimestamp checks each Flush writes the time it is called, unless
 // a timestamp was set with WithTimestamp or SetTimestamp, which is kept
-// across flushes. Log still writes the time of New. The clock is fake, so
+// across flushes, whether lines are written with Log or Flush. The clock is fake, so
 // the times are exact.
 func TestFlushTimestamp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -148,7 +148,7 @@ func TestFlushTimestamp(t *testing.T) {
 		logger.Metric("m", 1).Flush()
 		logger.Metric("m", 1).Log()
 		set := time.Now().Add(-time.Minute)
-		logger.SetTimestamp(set)
+		logger.Metric("m", 1).SetTimestamp(set)
 		time.Sleep(time.Hour)
 		logger.Flush()
 		logger.Metric("m", 1).Flush()
@@ -157,10 +157,10 @@ func TestFlushTimestamp(t *testing.T) {
 		want := []time.Time{
 			created.Add(time.Hour),
 			created.Add(2 * time.Hour),
-			created, // Log writes the time of New
-			set,     // SetTimestamp applies to the values already added
-			set,     // and is kept across flushes
-			set,     // and is written by Log
+			created.Add(2 * time.Hour),
+			set, // SetTimestamp applies to the values already added
+			set, // and is kept across flushes
+			set, // and is written by Log
 		}
 		lines := flushedLines(t, buf.Bytes())
 		if len(lines) != len(want) {
@@ -323,8 +323,8 @@ func TestFlushDimensions(t *testing.T) {
 					if reset {
 						opts = append(opts, emf.WithResetDimensionsOnFlush())
 					}
-					if merged {
-						opts = append(opts, emf.WithMergedDefaultDimensions())
+					if !merged {
+						opts = append(opts, emf.WithSeparateDefaultDimensions())
 					}
 					logger := emf.New(opts...).
 						SetDimensions(useDefault, []emf.Dimension{emf.NewDimension("Plan", "pro")}).
@@ -415,7 +415,7 @@ func TestFlushRemovesContexts(t *testing.T) {
 				t.Errorf("expected 7 errors, got %d: %v", len(errs), errs)
 			}
 			for _, err := range errs {
-				if !errors.Is(err, emf.ErrInvalid) || !strings.Contains(err.Error(), "removed by Flush") {
+				if !errors.Is(err, emf.ErrInvalid) || !strings.Contains(err.Error(), "removed by Log or Flush") {
 					t.Errorf("expected a removed context error that wraps ErrInvalid, got %v", err)
 				}
 			}
@@ -466,7 +466,7 @@ func TestConcurrentFlush(t *testing.T) {
 	removed := 0
 	logger := emf.New(emf.WithWriter(&out), emf.WithoutDimensions(), emf.WithResetDimensionsOnFlush(),
 		emf.WithErrorHandler(func(err error) {
-			if !strings.Contains(err.Error(), "removed by Flush") {
+			if !strings.Contains(err.Error(), "removed by Log or Flush") {
 				t.Errorf("unexpected error: %v", err)
 			}
 			mu.Lock()
@@ -533,7 +533,7 @@ func TestConcurrentFlush(t *testing.T) {
 func TestConcurrentFlushAndLog(t *testing.T) {
 	t.Setenv("AWS_LAMBDA_FUNCTION_NAME", "fn")
 	var out syncBuffer
-	logger := emf.New(emf.WithWriter(&out), emf.WithMergedDefaultDimensions(), emf.WithResetDimensionsOnFlush())
+	logger := emf.New(emf.WithWriter(&out), emf.WithResetDimensionsOnFlush())
 
 	const (
 		goroutines = 8
@@ -572,8 +572,7 @@ func TestConcurrentFlushAndLog(t *testing.T) {
 
 // TestFlushReadsTraceID checks each Flush writes the X-Ray trace of the
 // invocation it ends, since Lambda sets it for each invocation, and leaves
-// it out when that trace isn't sampled. Log doesn't read it, so it writes
-// the trace read by New or the last Flush.
+// it out when that trace isn't sampled. So does Log.
 func TestFlushReadsTraceID(t *testing.T) {
 	t.Setenv("_X_AMZN_TRACE_ID", "Root=1-first;Sampled=1")
 	var buf bytes.Buffer
@@ -586,7 +585,7 @@ func TestFlushReadsTraceID(t *testing.T) {
 	t.Setenv("_X_AMZN_TRACE_ID", "Root=1-fifth;Sampled=1")
 	logger.Metric("Requests", 1).Log()
 
-	want := []any{"Root=1-second;Sampled=1", nil, "Root=1-fourth;Sampled=1", "Root=1-fourth;Sampled=1"}
+	want := []any{"Root=1-second;Sampled=1", nil, "Root=1-fourth;Sampled=1", "Root=1-fifth;Sampled=1"}
 	lines := flushedLines(t, buf.Bytes())
 	if len(lines) != len(want) {
 		t.Fatalf("expected %d lines, got %d", len(want), len(lines))
