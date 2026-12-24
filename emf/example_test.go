@@ -184,15 +184,7 @@ func setExampleLambdaEnv() (restore func()) {
 	}
 	var restores []func()
 	for k, v := range lambdaEnv {
-		old, wasSet := os.LookupEnv(k)
-		_ = os.Setenv(k, v)
-		restores = append(restores, func() {
-			if wasSet {
-				_ = os.Setenv(k, old)
-			} else {
-				_ = os.Unsetenv(k)
-			}
-		})
+		restores = append(restores, setExampleEnv(k, v))
 	}
 	return func() {
 		for _, restore := range restores {
@@ -282,4 +274,30 @@ func ExampleWithResetDimensionsOnFlush() {
 	// Output:
 	// {"Customer":"acme","Requests":1,"_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"api","Dimensions":[["Customer"]],"Metrics":[{"Name":"Requests","Unit":"Count"}]}]}}
 	// {"Requests":1,"_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"api","Dimensions":[[]],"Metrics":[{"Name":"Requests","Unit":"Count"}]}]}}
+}
+
+// Read the AWS_EMF_* environment variables, which the official AWS libraries
+// use too. Values set in code win.
+func ExampleWithEnvSettings() {
+	// Set where the service is deployed, such as in its task definition.
+	restore := setExampleEnv("AWS_EMF_NAMESPACE", "shop")
+	defer restore()
+
+	emf.New(exampleTime, emf.WithEnvSettings()).Metric("Orders", 1).Log()
+	// Output:
+	// {"Orders":1,"_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"shop","Dimensions":[[]],"Metrics":[{"Name":"Orders","Unit":"None"}]}]}}
+}
+
+// setExampleEnv sets an environment variable, and returns a func that puts
+// it back.
+func setExampleEnv(name, value string) (restore func()) {
+	old, ok := os.LookupEnv(name)
+	_ = os.Setenv(name, value)
+	return func() {
+		if ok {
+			_ = os.Setenv(name, old)
+		} else {
+			_ = os.Unsetenv(name)
+		}
+	}
 }
