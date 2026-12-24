@@ -106,7 +106,7 @@ func (r *registry) checkDimensionSet(dimensions []Dimension, keys, defaults Dime
 		return false
 	}
 	if defaults != nil && len(defaults)+countMissing(keys, defaults) > maxDimensionSetSize {
-		r.invalid("skipped dimension set: has more than %d keys with the Lambda default dimensions merged in", maxDimensionSetSize)
+		r.invalid("skipped dimension set: has more than %d keys with the default dimensions merged in", maxDimensionSetSize)
 		return false
 	}
 	for _, d := range dimensions {
@@ -153,12 +153,12 @@ func (r *registry) definition(name string) (MetricDefinition, bool) {
 }
 
 // isDimension reports whether any of the logger's contexts has a dimension
-// with the given key, or the key is one of the logger's Lambda default
-// dimensions. The default keys stay reserved even in contexts that dropped
+// with the given key, or the key is one of the logger's default
+// dimensions, which are reserved even if environment detection finds none. The default keys stay reserved even in contexts that dropped
 // them with ResetDimensions(false) or SetDimensions(false, ...), so writing
 // the defaults again can't clash with a metric or property.
 func (r *registry) isDimension(key string) bool {
-	if d := r.logger.defaults; d != nil && slices.Contains(d.set, key) {
+	if slices.Contains(r.logger.defaultKeys, key) {
 		return true
 	}
 	for c := range r.logger.allContexts() {

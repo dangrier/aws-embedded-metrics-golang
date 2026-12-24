@@ -28,9 +28,10 @@ const maxLogNameLen = 512
 //     with Namespace, instead of aws-embedded-metrics.
 //   - AWS_EMF_SERVICE_NAME and AWS_EMF_SERVICE_TYPE are the values of the
 //     default dimensions ServiceName and ServiceType, instead of the function
-//     name and AWS::Lambda::Function. They only replace those values, so they
-//     do nothing when the logger has no default dimensions: outside Lambda, or
-//     with WithoutDimensions.
+//     name and AWS::Lambda::Function, or the values WithEnvironmentDetection
+//     finds on EC2 and ECS. They only replace those values, so they do nothing
+//     when the logger has no default dimensions, such as with
+//     WithoutDimensions.
 //   - AWS_EMF_LOG_GROUP_NAME is the log group for the CloudWatch agent, unless
 //     WithLogGroup sets one.
 //   - AWS_EMF_LOG_STREAM_NAME is the log stream for the CloudWatch agent.
