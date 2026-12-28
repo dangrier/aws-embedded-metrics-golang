@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,6 +48,102 @@ func TestFromContext_sharesLogger(t *testing.T) {
 
 	if !strings.Contains(out.String(), `"Orders":3`) {
 		t.Errorf("metric added through the context is missing from %q", out.String())
+	}
+}
+
+// Middleware and handlers can chain calls on the logger, and be nested. Each
+// layer here logs the logger it made after the layers inside it return.
+func TestFromContext_chaining(t *testing.T) {
+	type layer func(ctx context.Context, next func(context.Context))
+
+	var out bytes.Buffer
+	newLogger := func(namespace string) *emf.Logger {
+		return emf.New(emf.WithWriter(&out), emf.WithoutDimensions(), exampleTime).Namespace(namespace)
+	}
+	// owns stores a logger of its own, and logs it at the end.
+	owns := func(namespace string) layer {
+		return func(ctx context.Context, next func(context.Context)) {
+			logger := newLogger(namespace)
+			defer logger.Log()
+			next(emf.WithLogger(ctx, logger))
+		}
+	}
+	// adds adds a metric to the logger already stored, before and after next.
+	adds := func(name string) layer {
+		return func(ctx context.Context, next func(context.Context)) {
+			emf.FromContext(ctx).Metric(name+"Before", 1)
+			next(ctx)
+			emf.FromContext(ctx).Metric(name+"After", 1)
+		}
+	}
+
+	tcs := []struct {
+		name    string
+		layers  []layer // outermost first
+		handler func(ctx context.Context)
+		want    []string // a line each, in order
+	}{
+		{
+			name:   "calls chained on a stored logger",
+			layers: []layer{owns("shop")},
+			handler: func(ctx context.Context) {
+				emf.FromContext(ctx).
+					Dimension("Service", "checkout").
+					Property("requestId", "r1").
+					MetricAs("Orders", 3, emf.Count).
+					Put("Latency", 12.5, emf.Unit(emf.Milliseconds))
+			},
+			want: []string{
+				`{"Latency":12.5,"Orders":3,"Service":"checkout","_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"shop","Dimensions":[["Service"]],"Metrics":[{"Name":"Orders","Unit":"Count"},{"Name":"Latency","Unit":"Milliseconds"}]}]},"requestId":"r1"}`,
+			},
+		},
+		{
+			name:   "NewContext chained on a stored logger",
+			layers: []layer{owns("shop")},
+			handler: func(ctx context.Context) {
+				emf.FromContext(ctx).Metric("Orders", 3).
+					NewContext().Namespace("payments").Dimension("Provider", "card").Metric("Declined", 1)
+			},
+			want: []string{
+				`{"Declined":1,"Orders":3,"Provider":"card","_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"shop","Dimensions":[[]],"Metrics":[{"Name":"Orders","Unit":"None"}]},{"Namespace":"payments","Dimensions":[["Provider"]],"Metrics":[{"Name":"Declined","Unit":"None"}]}]}}`,
+			},
+		},
+		{
+			name:   "several layers add to one logger",
+			layers: []layer{owns("shop"), adds("Auth"), adds("Cache")},
+			handler: func(ctx context.Context) {
+				emf.FromContext(ctx).Metric("Orders", 3)
+			},
+			want: []string{
+				`{"AuthAfter":1,"AuthBefore":1,"CacheAfter":1,"CacheBefore":1,"Orders":3,"_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"shop","Dimensions":[[]],"Metrics":[{"Name":"AuthBefore","Unit":"None"},{"Name":"CacheBefore","Unit":"None"},{"Name":"Orders","Unit":"None"},{"Name":"CacheAfter","Unit":"None"},{"Name":"AuthAfter","Unit":"None"}]}]}}`,
+			},
+		},
+		{
+			name:   "nested layers with their own loggers",
+			layers: []layer{owns("outer"), adds("Auth"), owns("inner")},
+			handler: func(ctx context.Context) {
+				emf.FromContext(ctx).Metric("Orders", 3)
+			},
+			want: []string{ // the inner layer returns first
+				`{"Orders":3,"_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"inner","Dimensions":[[]],"Metrics":[{"Name":"Orders","Unit":"None"}]}]}}`,
+				`{"AuthAfter":1,"AuthBefore":1,"_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"outer","Dimensions":[[]],"Metrics":[{"Name":"AuthBefore","Unit":"None"},{"Name":"AuthAfter","Unit":"None"}]}]}}`,
+			},
+		},
+	}
+	for _, tc := range tcs {
+		t.Run(tc.name, func(t *testing.T) {
+			out.Reset()
+			run := tc.handler
+			for _, l := range slices.Backward(tc.layers) {
+				next := run
+				run = func(ctx context.Context) { l(ctx, next) }
+			}
+			run(t.Context())
+
+			if got, want := out.String(), strings.Join(tc.want, "\n")+"\n"; got != want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, want)
+			}
+		})
 	}
 }
 
