@@ -19,6 +19,7 @@ import (
 // safe to use from several goroutines at once.
 type Logger struct {
 	out       io.Writer
+	agent     bool  // set by WithAgentWriter, until New sets out
 	timestamp int64 // milliseconds since the Unix epoch
 	// timestampSet is true once the timestamp is set with WithTimestamp or
 	// SetTimestamp. Then Flush writes it too, instead of the current time.
@@ -123,10 +124,13 @@ type dimensionValue struct {
 // LoggerOption defines a function that can be used to customize a logger.
 type LoggerOption func(l *Logger)
 
-// WithWriter customizes the writer used by a logger.
+// WithWriter customizes the writer used by a logger. To write to the
+// CloudWatch agent, use WithAgentWriter, or pass a NewAgentWriter, which
+// reconnects after a failure.
 func WithWriter(w io.Writer) LoggerOption {
 	return func(l *Logger) {
 		l.out = w
+		l.agent = false
 	}
 }
 
@@ -224,6 +228,14 @@ func New(opts ...LoggerOption) *Logger {
 
 	l.registry = newRegistry(l.onError)
 	l.registry.logger = &l
+
+	if l.agent {
+		out, err := sharedAgentWriter(agentEndpoint())
+		if err != nil {
+			l.registry.report(fmt.Errorf("%w, so %s is used", err, defaultAgentEndpoint))
+		}
+		l.out = out
+	}
 
 	if l.envSettings {
 		l.namespace = l.envSetting(envNamespace, maxNameLen, l.namespace)

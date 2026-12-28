@@ -18,6 +18,7 @@ code, and nothing to mock in tests.
 - Safe to use from several goroutines at once
 - Reuse one logger for each unit of work with `Flush`
 - Lambda dimensions and properties added for you
+- Writes to stdout, or straight to the CloudWatch agent
 - The library itself only uses the standard library
 
 Forked from [prozz/aws-embedded-metrics-golang](https://github.com/prozz/aws-embedded-metrics-golang).
@@ -48,9 +49,8 @@ This writes one line to stdout:
 {"OrderTotal":120,"Service":"checkout","_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"shop","Dimensions":[["Service"]],"Metrics":[{"Name":"OrderTotal","Unit":"Count"}]}]}}
 ```
 
-In Lambda, stdout already goes to CloudWatch Logs. Elsewhere, use the
-[CloudWatch agent](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format_Generation_CloudWatch_Agent.html)
-or another log shipper.
+In Lambda, stdout already goes to CloudWatch Logs. Elsewhere, send the lines to the
+[CloudWatch agent](#cloudwatch-agent), or use a log shipper that reads stdout.
 
 There are runnable examples in the
 [package docs](https://pkg.go.dev/github.com/dangrier/aws-embedded-metrics-golang/emf#pkg-examples).
@@ -363,6 +363,7 @@ emf.New(
 	emf.WithResetDimensionsOnFlush(),              // drop your dimensions after each Flush
 	emf.WithoutDimensions(),                       // leave out the Lambda dimensions and properties
 	emf.WithMergedDefaultDimensions(),             // add the Lambda dimensions to each of your sets
+	emf.WithAgentWriter(),                         // write to the CloudWatch agent instead
 	emf.WithLogGroup("my-logs"),                   // log group for the CloudWatch agent
 	emf.WithEnvSettings(),                         // read the AWS_EMF_* settings
 	emf.WithErrorHandler(func(err error) {         // hear about skipped input and write errors
@@ -413,6 +414,49 @@ outside Lambda, or with `WithoutDimensions()`.
 
 Turning it on for existing code moves each Lambda metric to the combined series. The old series stop
 getting data, so update any dashboards and alarms that use them.
+
+### CloudWatch agent
+
+Outside Lambda, `WithAgentWriter()` sends lines to the
+[CloudWatch agent](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch_Embedded_Metric_Format_Generation_CloudWatch_Agent.html)
+instead of stdout, as the official AWS libraries do:
+
+```go
+emf.New(
+	emf.WithAgentWriter(),
+	emf.WithLogGroup("my-logs"),
+	emf.WithErrorHandler(func(err error) { log.Println(err) }),
+).Metric("Orders", 1).Log()
+```
+
+The agent's address comes from the `AWS_EMF_AGENT_ENDPOINT` environment variable, such as
+`tcp://127.0.0.1:25888` (the default) or `udp://127.0.0.1:25888`. Loggers with the same endpoint share
+one connection, so you can still make a logger for each request. To set the address in code, make
+one `AgentWriter` and share it:
+
+```go
+agent, err := emf.NewAgentWriter("tcp://cloudwatch-agent:25888")
+if err != nil {
+	return err
+}
+defer agent.Close()
+
+logger := emf.New(emf.WithWriter(agent), emf.WithLogGroup("my-logs"))
+```
+
+Lines no longer go to stdout, so anything that reads them there, such as a log shipper, the ECS
+`awslogs` driver or a test, stops seeing them.
+
+- **Reconnecting:** if the connection breaks, such as when the agent restarts, the next write
+  connects again and sends its line on the new connection.
+- **Lost lines:** nothing is kept to send later. If the agent isn't running, the line is lost and the
+  error goes to the [error handler](#spec-compliance-and-errors), so set one. The agent doesn't
+  confirm lines, so one written just as it stops can be lost without an error.
+- **Timeouts:** connecting and writing each time out after a second. After a timeout, writes fail at
+  once for 10 seconds, so an agent that can't be reached doesn't slow down everything that logs.
+- **UDP:** a line must fit in one datagram, which is at most 65,507 bytes, and less on some systems.
+  CloudWatch accepts up to 1 MB. A longer line isn't sent, and is reported. Lines can also be lost on
+  the way without an error, so use TCP unless you need UDP.
 
 ### Settings from the environment
 

@@ -301,3 +301,29 @@ func setExampleEnv(name, value string) (restore func()) {
 		}
 	}
 }
+
+// Send lines to the CloudWatch agent, at the address in
+// AWS_EMF_AGENT_ENDPOINT, or tcp://127.0.0.1:25888 by default. If the agent
+// isn't running, the metrics are lost, so use an error handler to find out.
+func ExampleWithAgentWriter() {
+	emf.New(
+		emf.WithAgentWriter(),
+		emf.WithLogGroup("my-logs"),
+		emf.WithErrorHandler(func(err error) { fmt.Fprintln(os.Stderr, err) }),
+	).Metric("Orders", 1).Log()
+}
+
+// Make one AgentWriter and share it between loggers, so they share a
+// connection.
+func ExampleNewAgentWriter() {
+	agent, err := emf.NewAgentWriter("tcp://cloudwatch-agent:25888")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	defer func() { _ = agent.Close() }()
+
+	for _, orders := range []int{3, 5} {
+		emf.New(emf.WithWriter(agent), emf.WithLogGroup("my-logs")).Metric("Orders", orders).Log()
+	}
+}
