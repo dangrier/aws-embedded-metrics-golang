@@ -17,6 +17,7 @@ code, and nothing to mock in tests.
 - Bad input is skipped and reported, instead of silently breaking the whole log line
 - Safe to use from several goroutines at once
 - Use a new logger for each unit of work, or reuse one
+- Pass a logger from middleware to handlers in a `context.Context`
 - Lambda, EC2 and ECS dimensions and properties added for you
 - The same defaults and `AWS_EMF_*` settings as the official AWS libraries
 - Writes to stdout in Lambda, and straight to the CloudWatch agent elsewhere
@@ -322,6 +323,36 @@ metrics.Metric("Requests", 1).Log()                              // "Dimensions"
 
 The official libraries differ on this default: Node.js keeps your dimensions after a flush, as this
 library does, and Python drops them.
+
+### Passing a logger in a context.Context
+
+Middleware can create a logger for each request, and handlers can add to it. `WithLogger`
+stores a logger in a `context.Context`, and `FromContext` gets it back:
+
+```go
+func withMetrics(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		metrics := emf.New().Namespace("shop").MetricAs("Requests", 1, emf.Count)
+		defer metrics.Log()
+
+		next.ServeHTTP(w, r.WithContext(emf.WithLogger(r.Context(), metrics)))
+	})
+}
+
+func checkout(w http.ResponseWriter, r *http.Request) {
+	emf.FromContext(r.Context()).MetricAs("Orders", 3, emf.Count)
+}
+```
+
+This writes one line for each request, with both metrics. Only the middleware calls `Log()`: if the
+handler did too, the request's metrics would be split across two lines.
+
+`FromContext` never returns `nil`. If no logger was stored, it returns a new one that discards
+everything, so handlers also work without the middleware, such as in tests. Nothing reports those
+lost metrics, so if a handler's metrics are missing, check that the middleware runs.
+
+These use the standard library's `context.Context`. An `emf.Context`, from `NewContext()`, is
+something else: it adds metrics with [their own namespace and dimensions](#namespaces-and-contexts).
 
 ### Timestamps
 

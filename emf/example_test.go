@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"time"
 
@@ -347,4 +349,25 @@ func ExampleNew_likeV1() {
 	).Dimension("Service", "checkout").Metric("Orders", 1).Log()
 	// Output:
 	// {"Orders":1,"Service":"checkout","ServiceName":"checkout-fn","ServiceType":"AWS::Lambda::Function","_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"aws-embedded-metrics","Dimensions":[["ServiceName","ServiceType"],["Service"]],"Metrics":[{"Name":"Orders","Unit":"None"}]}]},"executionEnvironment":"AWS_Lambda_provided.al2023","functionVersion":"$LATEST","logStreamId":"2026/11/03/[$LATEST]abc123","memorySize":"128"}
+}
+
+// Middleware makes a logger for each request and logs it at the end, and
+// handlers add to it.
+func ExampleWithLogger() {
+	withMetrics := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			metrics := emf.New(example).Namespace("shop").MetricAs("Requests", 1, emf.Count)
+			defer metrics.Log()
+
+			next.ServeHTTP(w, r.WithContext(emf.WithLogger(r.Context(), metrics)))
+		})
+	}
+	checkout := func(w http.ResponseWriter, r *http.Request) {
+		emf.FromContext(r.Context()).MetricAs("Orders", 3, emf.Count)
+	}
+
+	handler := withMetrics(http.HandlerFunc(checkout))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/checkout", nil))
+	// Output:
+	// {"Orders":3,"Requests":1,"_aws":{"Timestamp":1791500000000,"CloudWatchMetrics":[{"Namespace":"shop","Dimensions":[[]],"Metrics":[{"Name":"Requests","Unit":"Count"},{"Name":"Orders","Unit":"Count"}]}]}}
 }
