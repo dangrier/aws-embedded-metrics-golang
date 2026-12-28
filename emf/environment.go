@@ -24,6 +24,7 @@ type environment int
 
 const (
 	environmentOther  environment = iota // nothing to add
+	environmentLocal                     // nothing to add, and lines go to stdout
 	environmentLambda                    // Lambda
 	environmentECS                       // an ECS container
 	environmentEC2                       // an EC2 instance, from AWS_EMF_ENVIRONMENT
@@ -41,13 +42,15 @@ const (
 // ec2MetadataURL is a variable so tests don't call the real one.
 var ec2MetadataURL = "http://169.254.169.254"
 
-// WithEnvironmentDetection adds default dimensions and properties on EC2 and
-// ECS too, as the official AWS libraries do. In Lambda, they are the same
-// with and without it.
+// WithoutEnvironmentDetection leaves out the default dimensions and
+// properties New adds on EC2 and ECS, and makes no requests for them. In
+// Lambda, the defaults are the same with and without it. It doesn't change
+// where lines are written.
 //
-// The default dimensions work like the ones in Lambda, so SetDimensions,
-// ResetDimensions, WithMergedDefaultDimensions and WithoutDimensions apply to
-// them. They are LogGroup, ServiceName and ServiceType:
+// Without this option, New detects EC2 and ECS, as the official AWS libraries
+// do. The default dimensions work like the ones in Lambda, so SetDimensions,
+// ResetDimensions, WithSeparateDefaultDimensions and WithoutDimensions apply
+// to them. They are LogGroup, ServiceName and ServiceType:
 //
 //   - On ECS, ServiceName is the image name without its registry, such as
 //     checkout:1.4, and ServiceType is AWS::ECS::Container. The properties are
@@ -57,17 +60,15 @@ var ec2MetadataURL = "http://169.254.169.254"
 //     availabilityZone.
 //   - Anywhere else, nothing is added.
 //
-// Set the service name yourself with WithEnvSettings and
-// AWS_EMF_SERVICE_NAME. Otherwise every service on EC2 has the same name, and
+// Set the service name yourself with AWS_EMF_SERVICE_NAME. Otherwise every service on EC2 has the same name, and
 // on ECS each image tag makes a new series.
 //
-// LogGroup is the log group from WithLogGroup or WithEnvSettings. If neither
+// LogGroup is the log group from WithLogGroup or AWS_EMF_LOG_GROUP_NAME. If neither
 // sets one, it is the service name on ECS, and the service name followed by
 // -metrics on EC2, and lines are sent to that log group by the CloudWatch
 // agent. On ECS with FireLens (when FLUENT_HOST is set and
 // AWS_EMF_AGENT_ENDPOINT isn't), the log router picks the log group, so there
-// is no LogGroup dimension, and WithAgentWriter sends lines to port 25888 of
-// FLUENT_HOST.
+// is no LogGroup dimension, and lines are sent to port 25888 of FLUENT_HOST.
 //
 // EC2 and ECS details come from their metadata endpoints. The first New in
 // the process starts reading them in the background, and doesn't wait. The
@@ -79,42 +80,41 @@ var ec2MetadataURL = "http://169.254.169.254"
 //
 // AWS_EMF_ENVIRONMENT says where the program runs, instead of detecting it.
 // It is Lambda, ECS, EC2, Agent or Local, in any case. Agent and Local add
-// nothing. Any other value is reported to the error handler the first time
+// nothing. Lambda and Local write to stdout, and the others to the CloudWatch
+// agent. The variable is read with this option too. Any other value is reported to the error handler the first time
 // the logger is used, and the environment is detected.
 //
 // The names of the default dimensions can't be used for a metric or
 // property. Outside Lambda and ECS, this is so even where nothing is added,
 // unless AWS_EMF_ENVIRONMENT or AWS_EC2_METADATA_DISABLED rules out EC2, so a
 // name that works on your computer also works on EC2.
-func WithEnvironmentDetection() LoggerOption {
+func WithoutEnvironmentDetection() LoggerOption {
 	return func(l *Logger) {
-		l.detect = true
+		l.withoutDetection = true
 	}
 }
 
 // detectEnvironment returns the environment from AWS_EMF_ENVIRONMENT, or
 // from the variables Lambda and ECS set. It makes no requests. New calls it.
 func (l *Logger) detectEnvironment() environment {
-	if l.detect {
-		switch override := os.Getenv(envEnvironment); strings.ToLower(override) {
-		case "":
-		case "lambda":
-			return environmentLambda
-		case "ecs":
-			return environmentECS
-		case "ec2":
-			return environmentEC2
-		case "agent", "local", "default": // Python calls Agent "default"
-			return environmentOther
-		default:
-			l.registry.invalid("skipped %s %q: must be Lambda, ECS, EC2, Agent or Local", envEnvironment, override)
-		}
+	switch override := os.Getenv(envEnvironment); strings.ToLower(override) {
+	case "":
+	case "lambda":
+		return environmentLambda
+	case "ecs":
+		return environmentECS
+	case "ec2":
+		return environmentEC2
+	case "agent", "default": // Python calls Agent "default"
+		return environmentOther
+	case "local":
+		return environmentLocal
+	default:
+		l.registry.invalid("skipped %s %q: must be Lambda, ECS, EC2, Agent or Local", envEnvironment, override)
 	}
 	switch {
 	case os.Getenv("AWS_LAMBDA_FUNCTION_NAME") != "":
 		return environmentLambda
-	case !l.detect:
-		return environmentOther
 	case ecsMetadataURL() != "":
 		return environmentECS
 	case ec2MetadataDisabled():
@@ -147,7 +147,7 @@ func fireLensHost() string {
 	return os.Getenv("FLUENT_HOST")
 }
 
-// agentEndpointIn returns the endpoint for WithAgentWriter.
+// agentEndpointIn returns the endpoint for the writer New makes.
 func agentEndpointIn(env environment) string {
 	if host := fireLensHost(); env == environmentECS && host != "" {
 		return "tcp://" + net.JoinHostPort(host, "25888")
@@ -160,7 +160,7 @@ func agentEndpointIn(env environment) string {
 type detection struct {
 	environment environment
 	metadata    *metadataLookup // nil if there is nothing to read
-	// serviceName and serviceType are from WithEnvSettings, or empty.
+	// serviceName and serviceType are from the settings, or empty.
 	serviceName, serviceType string
 	noLogGroup               bool // for FireLens
 	applied                  bool
@@ -172,7 +172,7 @@ type detection struct {
 // making the default context.
 func (l *Logger) startDetection(env environment) {
 	d := &detection{environment: env}
-	if l.envSettings {
+	if !l.withoutEnvSettings {
 		d.serviceName = l.envSetting(envServiceName, maxDimensionValueLen, "")
 		d.serviceType = l.envSetting(envServiceType, maxDimensionValueLen, "")
 	}
@@ -185,7 +185,7 @@ func (l *Logger) startDetection(env environment) {
 		d.metadata = lookUpMetadata(ec2MetadataURL, readEC2Metadata)
 	}
 	l.detection = d
-	l.defaults = pendingDefaults[boolIndex(!d.noLogGroup)][boolIndex(l.mergeDefaults)]
+	l.defaults = pendingDefaults[boolIndex(!d.noLogGroup)][boolIndex(!l.separateDefaults)]
 }
 
 // pendingDefaults are the defaults of a logger until its environment is
@@ -275,7 +275,7 @@ func (l *Logger) applyDetection() {
 			logGroup = l.logGroupName
 		}
 	}
-	l.replaceDefaults(newDefaultDimensions(logGroup, name, typ, l.mergeDefaults))
+	l.replaceDefaults(newDefaultDimensions(logGroup, name, typ, !l.separateDefaults))
 }
 
 // hostname is the container's ID on ECS, unless the task definition sets it.

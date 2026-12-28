@@ -52,4 +52,11 @@ jobs:
           gh release create "$TAG" "${args[@]}"
 
       - name: Publish to Go module proxy
-        run: curl -sSf "https://proxy.golang.org/github.com/${GITHUB_REPOSITORY,,}/@v/${TAG}.info"
+        run: |
+          # From v2, the module path ends in the major version.
+          major="${TAG%%.*}"
+          case "$major" in
+            v0 | v1) suffix="" ;;
+            *) suffix="/$major" ;;
+          esac
+          curl -sSf "https://proxy.golang.org/github.com/${GITHUB_REPOSITORY,,}${suffix}/@v/${TAG}.info"

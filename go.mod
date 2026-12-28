@@ -1,4 +1,4 @@
-module github.com/dangrier/aws-embedded-metrics-golang
+module github.com/dangrier/aws-embedded-metrics-golang/v2
 
 go 1.27
 

@@ -35,7 +35,7 @@ func FromContext(ctx context.Context) *Logger {
 	if l, _ := ctx.Value(loggerKey{}).(*Logger); l != nil {
 		return l
 	}
-	// This isn't one shared Logger, because Log keeps every value, so its
-	// values would build up for the life of the process.
+	// This isn't one shared Logger, because code that only adds metrics never
+	// calls Log, so its values would build up for the life of the process.
 	return New(WithWriter(io.Discard), WithoutDimensions())
 }

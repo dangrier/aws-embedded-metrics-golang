@@ -8,8 +8,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/dangrier/aws-embedded-metrics-golang/emf"
+	"github.com/dangrier/aws-embedded-metrics-golang/v2/emf"
 )
 
 func TestFromContext(t *testing.T) {
@@ -58,7 +59,8 @@ func TestFromContext_chaining(t *testing.T) {
 
 	var out bytes.Buffer
 	newLogger := func(namespace string) *emf.Logger {
-		return emf.New(emf.WithWriter(&out), emf.WithoutDimensions(), exampleTime).Namespace(namespace)
+		return emf.New(emf.WithWriter(&out), emf.WithoutDimensions(),
+			emf.WithTimestamp(time.UnixMilli(1791500000000))).Namespace(namespace)
 	}
 	// owns stores a logger of its own, and logs it at the end.
 	owns := func(namespace string) layer {
@@ -161,6 +163,7 @@ func TestFromContext_missing(t *testing.T) {
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("AWS_EMF_ENVIRONMENT", "Local") // so New writes to stdout by default
 			stdout := captureStdout(t)
 
 			logger := emf.FromContext(tc.ctx)
@@ -182,8 +185,9 @@ func TestFromContext_missing(t *testing.T) {
 	}
 }
 
-// captureStdout replaces os.Stdout, which New writes to by default, until
-// the test ends. It returns a func that reads what was written.
+// captureStdout replaces os.Stdout, which New writes to when
+// AWS_EMF_ENVIRONMENT is Local, until the test ends. It returns a func that
+// reads what was written.
 func captureStdout(t *testing.T) func() string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "stdout")
