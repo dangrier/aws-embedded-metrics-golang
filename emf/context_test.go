@@ -11,10 +11,10 @@ import (
 	"github.com/dangrier/aws-embedded-metrics-golang/emf"
 )
 
-func TestLoggerFromContext(t *testing.T) {
+func TestFromContext(t *testing.T) {
 	type otherKey struct{}
 	first, second := emf.New(), emf.New()
-	parent := emf.ContextWithLogger(t.Context(), first)
+	parent := emf.WithLogger(t.Context(), first)
 
 	tcs := []struct {
 		name string
@@ -23,13 +23,13 @@ func TestLoggerFromContext(t *testing.T) {
 	}{
 		{name: "stored", ctx: parent, want: first},
 		{name: "from a derived context", ctx: context.WithValue(parent, otherKey{}, "x"), want: first},
-		{name: "replaced", ctx: emf.ContextWithLogger(parent, second), want: second},
+		{name: "replaced", ctx: emf.WithLogger(parent, second), want: second},
 		// Last, to check that replacing it didn't change the parent.
 		{name: "parent of a replaced logger", ctx: parent, want: first},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := emf.LoggerFromContext(tc.ctx); got != tc.want {
+			if got := emf.FromContext(tc.ctx); got != tc.want {
 				t.Errorf("got logger %p, want %p", got, tc.want)
 			}
 		})
@@ -37,12 +37,12 @@ func TestLoggerFromContext(t *testing.T) {
 }
 
 // Metrics added through the context are written by the logger's owner.
-func TestLoggerFromContext_sharesLogger(t *testing.T) {
+func TestFromContext_sharesLogger(t *testing.T) {
 	var out bytes.Buffer
 	logger := emf.New(emf.WithWriter(&out), emf.WithoutDimensions())
-	ctx := emf.ContextWithLogger(t.Context(), logger)
+	ctx := emf.WithLogger(t.Context(), logger)
 
-	emf.LoggerFromContext(ctx).Metric("Orders", 3)
+	emf.FromContext(ctx).Metric("Orders", 3)
 	logger.Log()
 
 	if !strings.Contains(out.String(), `"Orders":3`) {
@@ -51,22 +51,22 @@ func TestLoggerFromContext_sharesLogger(t *testing.T) {
 }
 
 // Without a stored logger, the one returned works, but writes nothing.
-func TestLoggerFromContext_missing(t *testing.T) {
-	stored := emf.ContextWithLogger(t.Context(), emf.New())
+func TestFromContext_missing(t *testing.T) {
+	stored := emf.WithLogger(t.Context(), emf.New())
 
 	tcs := []struct {
 		name string
 		ctx  context.Context
 	}{
 		{name: "never stored", ctx: t.Context()},
-		{name: "nil logger", ctx: emf.ContextWithLogger(t.Context(), nil)},
-		{name: "nil replaces a logger", ctx: emf.ContextWithLogger(stored, nil)},
+		{name: "nil logger", ctx: emf.WithLogger(t.Context(), nil)},
+		{name: "nil replaces a logger", ctx: emf.WithLogger(stored, nil)},
 	}
 	for _, tc := range tcs {
 		t.Run(tc.name, func(t *testing.T) {
 			stdout := captureStdout(t)
 
-			logger := emf.LoggerFromContext(tc.ctx)
+			logger := emf.FromContext(tc.ctx)
 			if logger == nil {
 				t.Fatal("got a nil logger")
 			}
@@ -78,7 +78,7 @@ func TestLoggerFromContext_missing(t *testing.T) {
 			if got := stdout(); got != "" {
 				t.Errorf("wrote %q, want nothing", got)
 			}
-			if emf.LoggerFromContext(tc.ctx) == logger {
+			if emf.FromContext(tc.ctx) == logger {
 				t.Error("got the same logger twice, so its values would build up")
 			}
 		})

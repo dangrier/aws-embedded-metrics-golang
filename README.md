@@ -334,8 +334,8 @@ library does, and Python drops them.
 
 ### Passing a logger in a context.Context
 
-Middleware can create a logger for each request, and handlers can add to it. `ContextWithLogger`
-stores a logger in a `context.Context`, and `LoggerFromContext` gets it back:
+Middleware can create a logger for each request, and handlers can add to it. `WithLogger`
+stores a logger in a `context.Context`, and `FromContext` gets it back:
 
 ```go
 func withMetrics(next http.Handler) http.Handler {
@@ -343,19 +343,19 @@ func withMetrics(next http.Handler) http.Handler {
 		metrics := emf.New().Namespace("shop").MetricAs("Requests", 1, emf.Count)
 		defer metrics.Log()
 
-		next.ServeHTTP(w, r.WithContext(emf.ContextWithLogger(r.Context(), metrics)))
+		next.ServeHTTP(w, r.WithContext(emf.WithLogger(r.Context(), metrics)))
 	})
 }
 
 func checkout(w http.ResponseWriter, r *http.Request) {
-	emf.LoggerFromContext(r.Context()).MetricAs("Orders", 3, emf.Count)
+	emf.FromContext(r.Context()).MetricAs("Orders", 3, emf.Count)
 }
 ```
 
 This writes one line for each request, with both metrics. Only the middleware calls `Log()`: if the
 handler did too, every metric added before that would be written twice.
 
-`LoggerFromContext` never returns `nil`. If no logger was stored, it returns a new one that discards
+`FromContext` never returns `nil`. If no logger was stored, it returns a new one that discards
 everything, so handlers also work without the middleware, such as in tests. Nothing reports those
 lost metrics, so if a handler's metrics are missing, check that the middleware runs.
 

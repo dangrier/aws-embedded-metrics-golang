@@ -342,17 +342,17 @@ func ExampleWithEnvironmentDetection() {
 
 // Middleware makes a logger for each request and logs it at the end, and
 // handlers add to it.
-func ExampleContextWithLogger() {
+func ExampleWithLogger() {
 	withMetrics := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			metrics := emf.New(exampleTime).Namespace("shop").MetricAs("Requests", 1, emf.Count)
 			defer metrics.Log()
 
-			next.ServeHTTP(w, r.WithContext(emf.ContextWithLogger(r.Context(), metrics)))
+			next.ServeHTTP(w, r.WithContext(emf.WithLogger(r.Context(), metrics)))
 		})
 	}
 	checkout := func(w http.ResponseWriter, r *http.Request) {
-		emf.LoggerFromContext(r.Context()).MetricAs("Orders", 3, emf.Count)
+		emf.FromContext(r.Context()).MetricAs("Orders", 3, emf.Count)
 	}
 
 	handler := withMetrics(http.HandlerFunc(checkout))
